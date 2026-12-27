@@ -1,14 +1,9 @@
 """Colab L4 端到端多视角手办 3D 重建脚本（Hunyuan3D-2mv 形状 + Hunyuan3D-2 2K 贴图 + 无损 WebGL 360° 展示）。
 
-工作流：
-1. 读取 projects/<project>/inputs/{front,left,back,right}.{jpg,png} 4 视角裁剪图；
-2. 智能抠图 + 中心主连通域过滤（彻底剔除边缘水瓶/笔记本残留）并保存 cutout_*.png 供核验；
-3. 使用 tencent/Hunyuan3D-2mv (4 视角) 生成高精度 3D 几何并清理/减面至 40k 面，释放显存；
-4. 使用 tencent/Hunyuan3D-2 Paint 生成 2048px 贴图；
-5. 统一归一化至真实 1/7 PVC 手办高度（0.23m，底面中心落于原点），导出：
-   - projects/<project>/assets/figure_bunny.glb
-   - （可选同步）projects/my_bedroom/assets/figure_bunny.glb
-   - projects/<project>/web/viewer_figure.html（无烘焙损失、原生 2K PBR 贴图 360° 交互展台）
+v2 内存安全重构：
+- 彻底拆分 setup / cutout(单图子进程) / shape / paint 为独立子进程阶段，每阶段结束后由操作系统 100% 回收 CPU RAM 与 GPU 显存，杜绝 Colab SIGKILL(9) OOM；
+- 禁用 ONNX Runtime CPU 内存池膨胀（enable_cpu_mem_arena=False + 限制线程数）；
+- 支持断点续跑：已成功写入云盘的 cutout_*.png 与 figure_bunny_white.glb 自动复用跳过。
 """
 
 from __future__ import annotations
@@ -24,11 +19,26 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _log_mem(tag: str) -> None:
+    try:
+        meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+        vals = {}
+        for line in meminfo.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in ("MemTotal:", "MemAvailable:"):
+                vals[parts[0]] = int(parts[1]) / (1024.0 * 1024.0)
+        tot = vals.get("MemTotal:", 0.0)
+        avail = vals.get("MemAvailable:", 0.0)
+        print(f"[hy3d][{tag}] CPU RAM: 可用 {avail:.1f} GB / 总计 {tot:.1f} GB", flush=True)
+    except Exception:
+        pass
 
 
 def _run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None, check: bool = True) -> int:
@@ -40,11 +50,11 @@ def _run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str
 
 
 def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
-    """在 Colab L4 上安装与锁定兼容版依赖，并编译 custom_rasterizer 与 mesh_processor。"""
+    """在 Colab 上安装兼容版依赖，并编译 custom_rasterizer 与 mesh_processor。"""
     if not hy3d_dir.is_dir():
         _run(["git", "clone", "--depth", "1", "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git", str(hy3d_dir)])
 
-    # 锁定 diffusers/transformers 版本，规避 2026 新版 DINOv2 key 重命名 (#382) 与 remote_code 报错 (#379)
+    # 锁定 diffusers/transformers 版本，规避 DINOv2 key 重命名 (#382) 与 remote_code 报错 (#379)
     pip_pkgs = [
         "diffusers==0.31.0",
         "transformers==4.46.3",
@@ -63,11 +73,7 @@ def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
         "scipy",
     ]
     _run([sys.executable, "-m", "pip", "install", "-q", *pip_pkgs])
-
-    # 优先安装 onnxruntime，避免与 Colab CUDA 库冲突
-    rc_ort = _run([sys.executable, "-m", "pip", "install", "-q", "onnxruntime"], check=False)
-    if rc_ort != 0:
-        print("[hy3d] 警告: onnxruntime 安装返回非零，尝试继续...", flush=True)
+    _run([sys.executable, "-m", "pip", "install", "-q", "onnxruntime"], check=False)
 
     # 防御性补丁：确保 multiview_utils.py 传入 trust_remote_code=True（#379）
     mv_utils = hy3d_dir / "hy3dgen" / "texgen" / "utils" / "multiview_utils.py"
@@ -80,9 +86,8 @@ def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
 
     env = os.environ.copy()
     env.setdefault("TORCH_CUDA_ARCH_LIST", "7.5;8.0;8.6;8.9;9.0")
-    env.setdefault("MAX_JOBS", "4")
+    env.setdefault("MAX_JOBS", "2")
 
-    # 编译 1: custom_rasterizer (CUDA 扩展)
     cr_check = subprocess.run([sys.executable, "-c", "import custom_rasterizer"], capture_output=True)
     if cr_check.returncode != 0:
         cr_dir = hy3d_dir / "hy3dgen" / "texgen" / "custom_rasterizer"
@@ -91,16 +96,12 @@ def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
     else:
         print("[hy3d] custom_rasterizer 已就绪（跳过重复编译）", flush=True)
 
-    # 编译 2: differentiable_renderer / mesh_processor (C++ pybind11 扩展)
     dr_dir = hy3d_dir / "hy3dgen" / "texgen" / "differentiable_renderer"
     if not list(dr_dir.glob("mesh_processor*.so")):
         print("[hy3d] 编译 differentiable_renderer / mesh_processor 扩展...", flush=True)
         _run([sys.executable, "setup.py", "build_ext", "--inplace"], cwd=dr_dir, env=env)
     else:
         print("[hy3d] mesh_processor 扩展已就绪（跳过重复编译）", flush=True)
-
-    if str(hy3d_dir) not in sys.path:
-        sys.path.insert(0, str(hy3d_dir))
 
 
 def _filter_center_subject_rgba(rgba_img: "Image.Image") -> "Image.Image":
@@ -117,7 +118,6 @@ def _filter_center_subject_rgba(rgba_img: "Image.Image") -> "Image.Image":
     if num_labels <= 1:
         return rgba_img
 
-    # 中心 ROI：x ∈ [0.22w, 0.78w], y ∈ [0.15h, 0.90h]
     cx0, cx1 = int(0.22 * w), int(0.78 * w)
     cy0, cy1 = int(0.15 * h), int(0.90 * h)
     center_slice = labels[cy0:cy1, cx0:cx1]
@@ -132,12 +132,10 @@ def _filter_center_subject_rgba(rgba_img: "Image.Image") -> "Image.Image":
             best_lbl = lbl
 
     if best_lbl == 0:
-        # 回退最大连通域
         areas = [int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, num_labels)]
         best_lbl = 1 + int(np.argmax(areas))
 
     main_mask = (labels == best_lbl).astype(np.uint8)
-    # 膨胀 40px 以保留与主体邻近的半透明发环/飘逸发尖，同时剔除贴边杂物
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (81, 81))
     near_main = cv2.dilate(main_mask, kernel)
 
@@ -147,7 +145,6 @@ def _filter_center_subject_rgba(rgba_img: "Image.Image") -> "Image.Image":
             continue
         comp = (labels == lbl).astype(np.uint8)
         comp_area = int(stats[lbl, cv2.CC_STAT_AREA])
-        # 仅保留紧挨主体且不贴左右外边缘的小配件碎片
         x_l = int(stats[lbl, cv2.CC_STAT_LEFT])
         x_r = x_l + int(stats[lbl, cv2.CC_STAT_WIDTH])
         touches_side_border = x_l <= 3 or x_r >= (w - 3)
@@ -159,11 +156,35 @@ def _filter_center_subject_rgba(rgba_img: "Image.Image") -> "Image.Image":
     return Image.fromarray(out, mode="RGBA")
 
 
-def _load_and_cutout_views(inputs_dir: Path) -> Dict[str, "Image.Image"]:
-    """加载 front/left/back/right 视图并执行智能抠图，输出 cutout_*.png 以便人工核验。"""
+def _stage_cutout_one(src_path: Path, dst_path: Path, model_name: str) -> None:
+    """在独立子进程中执行单张低内存抠图（关闭 ONNX 内存池以防 OOM）。"""
+    import onnxruntime as ort
     from PIL import Image
     from rembg import new_session, remove
 
+    _log_mem(f"cutout:{src_path.stem}")
+    sess_opts = ort.SessionOptions()
+    sess_opts.intra_op_num_threads = 2
+    sess_opts.inter_op_num_threads = 1
+    sess_opts.enable_cpu_mem_arena = False
+    sess_opts.enable_mem_pattern = False
+
+    try:
+        session = new_session(model_name, sess_opts=sess_opts, providers=["CPUExecutionProvider"])
+    except TypeError:
+        session = new_session(model_name)
+
+    img = Image.open(src_path).convert("RGB")
+    img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+    rgba = remove(img, session=session, bgcolor=[255, 255, 255, 0])
+    rgba = _filter_center_subject_rgba(rgba)
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    rgba.save(dst_path)
+    print(f"[hy3d] 抠图完成 ({model_name}): {dst_path.name} ({rgba.size}, {dst_path.stat().st_size / 1024:.1f} KB)", flush=True)
+
+
+def _run_cutout_orchestrator(inputs_dir: Path, script_path: Path, force_recut: bool = False) -> Dict[str, Path]:
+    """逐张启动子进程抠图；已存在的 cutout_*.png 自动断点复用。"""
     view_files: Dict[str, Path] = {}
     for view in ("front", "left", "back", "right"):
         for ext in (".png", ".jpg", ".jpeg", ".webp"):
@@ -175,29 +196,109 @@ def _load_and_cutout_views(inputs_dir: Path) -> Dict[str, "Image.Image"]:
     if "front" not in view_files:
         raise FileNotFoundError(f"在 {inputs_dir} 未找到 front.jpg / front.png")
 
-    print(f"[hy3d] 发现输入视角 ({len(view_files)}): {', '.join(view_files.keys())}", flush=True)
+    cutout_paths: Dict[str, Path] = {}
+    preferred_models = ["birefnet-general", "birefnet-general-lite", "isnet-general-use", "u2net"]
 
-    # 优先使用 birefnet-general（发丝与半透明光环边缘更锐利），失败自动回退 isnet-general-use / u2net
-    session = None
-    for model_name in ("birefnet-general", "isnet-general-use", "u2net"):
-        try:
-            session = new_session(model_name)
-            print(f"[hy3d] 抠图模型已加载: {model_name}", flush=True)
-            break
-        except Exception as exc:
-            print(f"[hy3d] 抠图模型 {model_name} 不可用，尝试回退: {exc}", flush=True)
+    for view, src_path in view_files.items():
+        dst_path = inputs_dir / f"cutout_{view}.png"
+        if not force_recut and dst_path.is_file() and dst_path.stat().st_size > 10240:
+            print(f"[hy3d] 复用已有云盘抠图: {dst_path.name} ({dst_path.stat().st_size / 1024:.1f} KB)", flush=True)
+            cutout_paths[view] = dst_path
+            continue
+
+        ok = False
+        for model_name in preferred_models:
+            env = os.environ.copy()
+            env["OMP_NUM_THREADS"] = "2"
+            env["MKL_NUM_THREADS"] = "2"
+            rc = _run(
+                [
+                    sys.executable,
+                    str(script_path),
+                    "--stage",
+                    "cutout_one",
+                    "--src",
+                    str(src_path),
+                    "--dst",
+                    str(dst_path),
+                    "--rembg-model",
+                    model_name,
+                ],
+                env=env,
+                check=False,
+            )
+            if rc == 0 and dst_path.is_file() and dst_path.stat().st_size > 10240:
+                ok = True
+                break
+            print(f"[hy3d] 警告: 抠图子进程 ({model_name}, exit={rc}) 失败，尝试更轻量模型...", flush=True)
+        if not ok:
+            raise RuntimeError(f"视角 {view} 所有抠图模型均失败")
+        cutout_paths[view] = dst_path
+
+    return cutout_paths
+
+
+def _stage_shape(args: argparse.Namespace, hy3d_dir: Path, inputs_dir: Path, assets_dir: Path) -> None:
+    """独立子进程：4 视角 Hunyuan3D-2mv 几何重建 + 清理减面 -> figure_bunny_white.glb。"""
+    if str(hy3d_dir) not in sys.path:
+        sys.path.insert(0, str(hy3d_dir))
+
+    import torch
+    from PIL import Image
+    from hy3dgen.shapegen import (
+        DegenerateFaceRemover,
+        FaceReducer,
+        FloaterRemover,
+        Hunyuan3DDiTFlowMatchingPipeline,
+    )
+
+    _log_mem("shape_start")
+    if not torch.cuda.is_available():
+        raise RuntimeError("未检测到 CUDA GPU，请在 Colab 菜单选择 L4 GPU 运行时！")
+    gpu_name = torch.cuda.get_device_name(0)
+    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    print(f"[hy3d] GPU: {gpu_name} ({vram_gb:.1f} GB VRAM)", flush=True)
 
     cutouts: Dict[str, Image.Image] = {}
-    for view, path in view_files.items():
-        img = Image.open(path).convert("RGB")
-        rgba = remove(img, session=session, bgcolor=[255, 255, 255, 0]) if session is not None else remove(img, bgcolor=[255, 255, 255, 0])
-        rgba = _filter_center_subject_rgba(rgba)
-        cutout_path = inputs_dir / f"cutout_{view}.png"
-        rgba.save(cutout_path)
-        cutouts[view] = rgba
-        print(f"[hy3d] 已完成抠图并保存: {cutout_path.name} ({rgba.size})", flush=True)
+    for view in ("front", "left", "back", "right"):
+        p = inputs_dir / f"cutout_{view}.png"
+        if p.is_file() and p.stat().st_size > 0:
+            cutouts[view] = Image.open(p).convert("RGBA")
+    if "front" not in cutouts:
+        raise FileNotFoundError(f"未找到 {inputs_dir / 'cutout_front.png'}")
+    print(f"[hy3d] 加载 4 视角抠图 ({len(cutouts)}): {', '.join(cutouts.keys())}", flush=True)
 
-    return cutouts
+    t_shape = time.time()
+    pipe_shape = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+        "tencent/Hunyuan3D-2mv",
+        subfolder="hunyuan3d-dit-v2-mv",
+        variant="fp16",
+    )
+    mesh = pipe_shape(
+        image=cutouts,
+        num_inference_steps=args.steps,
+        octree_resolution=args.octree_res,
+        num_chunks=20000,
+        guidance_scale=5.5,
+        generator=torch.manual_seed(args.seed),
+        output_type="trimesh",
+    )[0]
+    print(f"[hy3d] 几何生成完成 | 耗时={time.time() - t_shape:.1f}s | 原始面数={len(mesh.faces)}", flush=True)
+
+    del pipe_shape
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    mesh = FloaterRemover()(mesh)
+    mesh = DegenerateFaceRemover()(mesh)
+    mesh = FaceReducer()(mesh, max_facenum=args.max_faces)
+    print(f"[hy3d] 网格清理与减面完成 | 目标面数={len(mesh.faces)}", flush=True)
+
+    white_glb = assets_dir / "figure_bunny_white.glb"
+    mesh.export(str(white_glb))
+    if hasattr(os, "sync"):
+        os.sync()
+    print(f"[hy3d] 已保存白模: {white_glb} ({white_glb.stat().st_size / 1024:.1f} KB)", flush=True)
 
 
 def _normalize_trimesh_for_studio(mesh: "trimesh.Trimesh", target_height_m: float = 0.23) -> "trimesh.Trimesh":
@@ -217,7 +318,6 @@ def _normalize_trimesh_for_studio(mesh: "trimesh.Trimesh", target_height_m: floa
     min_y = float(min_v[1])
     cz = float((min_v[2] + max_v[2]) * 0.5)
 
-    # 先平移底面中心到原点，再统一缩放
     t_mat = np.eye(4, dtype=np.float64)
     t_mat[:3, 3] = [-cx, -min_y, -cz]
     mesh.apply_transform(t_mat)
@@ -329,7 +429,6 @@ def _build_lossless_figure_viewer_html(glb_bytes: bytes, title: str = "Bunny Fig
     controls.autoRotateSpeed = 1.4;
     controls.update();
 
-    // 棚拍三点布光 + 圆形展台
     const keyLight = new THREE.DirectionalLight(0xfff5ec, 1.55);
     keyLight.position.set(0.7, 1.2, 0.9);
     keyLight.castShadow = true;
@@ -397,7 +496,6 @@ def _build_lossless_figure_viewer_html(glb_bytes: bytes, title: str = "Bunny Fig
     }};
     hud.appendChild(themeBtn);
 
-    // Base64 -> ArrayBuffer -> GLTFLoader
     const binStr = atob(GLB_BASE64);
     const bytes = new Uint8Array(binStr.length);
     for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
@@ -446,112 +544,51 @@ def _build_lossless_figure_viewer_html(glb_bytes: bytes, title: str = "Bunny Fig
 """
 
 
-def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="使用 Hunyuan3D-2mv 多视角生成高精手办 GLB 与无损 360° WebGL 展台")
-    p.add_argument("--drive-root", default="/content/drive/MyDrive/blender_studio")
-    p.add_argument("--project", default="bunny_figure")
-    p.add_argument("--sync-bedroom", action="store_true", help="同步导出 figure_bunny.glb 到 projects/my_bedroom/assets/")
-    p.add_argument("--target-height", type=float, default=0.23, help="归一化后的真实手办高度（米）")
-    p.add_argument("--steps", type=int, default=50, help="Hunyuan3D-2mv 几何采样步数")
-    p.add_argument("--octree-res", type=int, default=380, help="Marching Cubes 八叉树分辨率")
-    p.add_argument("--max-faces", type=int, default=40000, help="贴图前减面目标面数")
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--paint-subfolder", default="hunyuan3d-paint-v2-0-turbo", help="贴图模型子目录")
-    return p.parse_args()
-
-
-def main() -> int:
-    args = _parse_args()
-    drive_root = Path(args.drive_root)
-    proj_dir = drive_root / "projects" / args.project
-    inputs_dir = proj_dir / "inputs"
-    assets_dir = proj_dir / "assets"
-    web_dir = proj_dir / "web"
-    logs_dir = proj_dir / "logs"
-    for d in (assets_dir, web_dir, logs_dir):
-        d.mkdir(parents=True, exist_ok=True)
-
-    # 将大型 HF 权重缓存放在 Colab 高速本地 SSD，避免撑爆 15GB Google Drive
-    os.environ.setdefault("HF_HOME", "/content/hf_cache")
-    os.environ.setdefault("HY3DGEN_MODELS", "/content/hf_cache/hy3dgen")
-
-    t0 = time.time()
-    print(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 ({_now_iso()}) ===", flush=True)
-
-    hy3d_dir = Path("/content/Hunyuan3D-2")
-    _ensure_hunyuan3d_env(hy3d_dir)
+def _stage_paint(
+    args: argparse.Namespace,
+    hy3d_dir: Path,
+    drive_root: Path,
+    inputs_dir: Path,
+    assets_dir: Path,
+    web_dir: Path,
+    logs_dir: Path,
+) -> None:
+    """独立子进程：加载 figure_bunny_white.glb -> 2K 贴图绘制 -> 归一化导出 GLB & 无损 360° HTML。"""
+    if str(hy3d_dir) not in sys.path:
+        sys.path.insert(0, str(hy3d_dir))
 
     import torch
-    if not torch.cuda.is_available():
-        raise RuntimeError("未检测到 CUDA GPU，请在 Colab 菜单选择 L4 GPU 运行时！")
-    gpu_name = torch.cuda.get_device_name(0)
-    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-    print(f"[hy3d] 检测到 GPU: {gpu_name} ({vram_gb:.1f} GB VRAM)", flush=True)
-
-    # Step 1: 抠图 + 主体连通域净化
-    cutouts = _load_and_cutout_views(inputs_dir)
-
-    # Step 2: 4 视角几何重建 (tencent/Hunyuan3D-2mv)
-    from hy3dgen.shapegen import (
-        DegenerateFaceRemover,
-        FaceReducer,
-        FloaterRemover,
-        Hunyuan3DDiTFlowMatchingPipeline,
-    )
-
-    print("[hy3d] 加载 tencent/Hunyuan3D-2mv 几何生成模型...", flush=True)
-    t_shape = time.time()
-    pipe_shape = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-        "tencent/Hunyuan3D-2mv",
-        subfolder="hunyuan3d-dit-v2-mv",
-        variant="fp16",
-    )
-    mesh = pipe_shape(
-        image=cutouts,
-        num_inference_steps=args.steps,
-        octree_resolution=args.octree_res,
-        num_chunks=20000,
-        guidance_scale=5.5,
-        generator=torch.manual_seed(args.seed),
-        output_type="trimesh",
-    )[0]
-    print(
-        f"[hy3d] 几何生成完成 | 耗时={time.time() - t_shape:.1f}s | 原始面数={len(mesh.faces)}",
-        flush=True,
-    )
-
-    # 释放几何模型显存，给 2K 贴图管线腾出充足显存
-    del pipe_shape
-    gc.collect()
-    torch.cuda.empty_cache()
-
-    # 清理悬浮碎片与退化面并减面，保证 UV 展平与 2K 烘焙干净锐利
-    mesh = FloaterRemover()(mesh)
-    mesh = DegenerateFaceRemover()(mesh)
-    mesh = FaceReducer()(mesh, max_facenum=args.max_faces)
-    print(f"[hy3d] 网格清理与减面完成 | 目标面数={len(mesh.faces)}", flush=True)
-
-    white_glb = assets_dir / "figure_bunny_white.glb"
-    mesh.export(str(white_glb))
-    print(f"[hy3d] 已保存白模备份: {white_glb} ({white_glb.stat().st_size / 1024:.1f} KB)", flush=True)
-
-    # Step 3: 2K 贴图绘制 (tencent/Hunyuan3D-2 Paint)
+    import trimesh
+    from PIL import Image
     from hy3dgen.texgen import Hunyuan3DPaintPipeline
 
-    print(f"[hy3d] 加载 tencent/Hunyuan3D-2 ({args.paint_subfolder}) 2K 贴图绘制管线...", flush=True)
+    _log_mem("paint_start")
+    white_glb = assets_dir / "figure_bunny_white.glb"
+    if not white_glb.is_file():
+        raise FileNotFoundError(f"未找到白模: {white_glb}")
+
+    loaded = trimesh.load(str(white_glb), force="mesh")
+    if isinstance(loaded, trimesh.Scene):
+        geoms = list(loaded.geometry.values())
+        mesh = trimesh.util.concatenate(geoms)
+    else:
+        mesh = loaded
+
+    front_img = Image.open(inputs_dir / "cutout_front.png").convert("RGBA")
+
     t_paint = time.time()
+    print(f"[hy3d] 加载 tencent/Hunyuan3D-2 ({args.paint_subfolder}) 2K 贴图绘制管线...", flush=True)
     pipe_paint = Hunyuan3DPaintPipeline.from_pretrained(
         "tencent/Hunyuan3D-2",
         subfolder=args.paint_subfolder,
     )
-    textured_mesh = pipe_paint(mesh, image=cutouts["front"])
+    textured_mesh = pipe_paint(mesh, image=front_img)
     print(f"[hy3d] 2K 贴图绘制完成 | 耗时={time.time() - t_paint:.1f}s", flush=True)
 
     del pipe_paint
     gc.collect()
     torch.cuda.empty_cache()
 
-    # Step 4: 归一化真实尺寸（23cm，底面中心落于原点）并导出 GLB
     textured_mesh = _normalize_trimesh_for_studio(textured_mesh, target_height_m=args.target_height)
     out_glb = assets_dir / "figure_bunny.glb"
     textured_mesh.export(str(out_glb))
@@ -565,27 +602,107 @@ def main() -> int:
         shutil.copy2(out_glb, bed_glb)
         print(f"[hy3d] 已自动同步至卧室场景资产目录: {bed_glb}", flush=True)
 
-    # Step 5: 生成无损原生 PBR 单文件 WebGL 360° 展台
     viewer_html = web_dir / "viewer_figure.html"
     viewer_html.write_text(_build_lossless_figure_viewer_html(glb_bytes), encoding="utf-8")
     print(f"[hy3d] 已生成无损 360° 交互展台: {viewer_html} ({viewer_html.stat().st_size / 1024:.1f} KB)", flush=True)
 
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unknown"
     meta = {
         "project": args.project,
         "timestamp": _now_iso(),
         "gpu": gpu_name,
-        "views": sorted(cutouts.keys()),
         "faces": int(len(textured_mesh.faces)),
         "target_height_m": args.target_height,
         "glb_path": str(out_glb),
         "glb_bytes": len(glb_bytes),
         "viewer_html": str(viewer_html),
-        "elapsed_sec": round(time.time() - t0, 2),
     }
     (logs_dir / "hunyuan3d_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     if hasattr(os, "sync"):
         os.sync()
-    print(f"[hy3d] === 全部完成 | 总耗时={meta['elapsed_sec']}s ===", flush=True)
+
+
+def _parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="使用 Hunyuan3D-2mv 多视角生成高精手办 GLB 与无损 360° WebGL 展台")
+    p.add_argument("--drive-root", default="/content/drive/MyDrive/blender_studio")
+    p.add_argument("--project", default="bunny_figure")
+    p.add_argument("--sync-bedroom", action="store_true", help="同步导出 figure_bunny.glb 到 projects/my_bedroom/assets/")
+    p.add_argument("--target-height", type=float, default=0.23, help="归一化后的真实手办高度（米）")
+    p.add_argument("--steps", type=int, default=50, help="Hunyuan3D-2mv 几何采样步数")
+    p.add_argument("--octree-res", type=int, default=380, help="Marching Cubes 八叉树分辨率")
+    p.add_argument("--max-faces", type=int, default=40000, help="贴图前减面目标面数")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--paint-subfolder", default="hunyuan3d-paint-v2-0-turbo", help="贴图模型子目录")
+    p.add_argument("--force", action="store_true", help="强制重新生成（忽略已有白模/抠图断点）")
+    # 内部子阶段调度参数（用于彻底进程隔离防 CPU RAM OOM）
+    p.add_argument("--stage", default="all", choices=("all", "cutout_one", "shape", "paint"))
+    p.add_argument("--src", default="")
+    p.add_argument("--dst", default="")
+    p.add_argument("--rembg-model", default="birefnet-general")
+    return p.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    drive_root = Path(args.drive_root)
+    proj_dir = drive_root / "projects" / args.project
+    inputs_dir = proj_dir / "inputs"
+    assets_dir = proj_dir / "assets"
+    web_dir = proj_dir / "web"
+    logs_dir = proj_dir / "logs"
+    hy3d_dir = Path("/content/Hunyuan3D-2")
+    script_path = Path(__file__).resolve()
+
+    os.environ.setdefault("HF_HOME", "/content/hf_cache")
+    os.environ.setdefault("HY3DGEN_MODELS", "/content/hf_cache/hy3dgen")
+
+    if args.stage == "cutout_one":
+        _stage_cutout_one(Path(args.src), Path(args.dst), args.rembg_model)
+        return 0
+    if args.stage == "shape":
+        _stage_shape(args, hy3d_dir, inputs_dir, assets_dir)
+        return 0
+    if args.stage == "paint":
+        _stage_paint(args, hy3d_dir, drive_root, inputs_dir, assets_dir, web_dir, logs_dir)
+        return 0
+
+    for d in (assets_dir, web_dir, logs_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.time()
+    print(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 v2 ({_now_iso()}) ===", flush=True)
+    _log_mem("start")
+
+    # 1. 环境准备与编译（子进程独立安装）
+    _ensure_hunyuan3d_env(hy3d_dir)
+
+    # 2. 逐张子进程抠图（单张结束即回收全部 ONNX RAM，并断点复用已有 cutout_*.png）
+    _run_cutout_orchestrator(inputs_dir, script_path, force_recut=args.force)
+
+    # 3. 独立子进程跑 4 视角几何重建（如云盘已有白模可断点复用）
+    white_glb = assets_dir / "figure_bunny_white.glb"
+    common = [
+        "--drive-root", str(drive_root),
+        "--project", args.project,
+        "--target-height", str(args.target_height),
+        "--steps", str(args.steps),
+        "--octree-res", str(args.octree_res),
+        "--max-faces", str(args.max_faces),
+        "--seed", str(args.seed),
+        "--paint-subfolder", args.paint_subfolder,
+    ]
+    if args.sync_bedroom:
+        common.append("--sync-bedroom")
+
+    if not args.force and white_glb.is_file() and white_glb.stat().st_size > 100_000:
+        print(f"[hy3d] 复用已有白模断点: {white_glb} ({white_glb.stat().st_size / 1024:.1f} KB)", flush=True)
+    else:
+        _run([sys.executable, str(script_path), "--stage", "shape", *common])
+
+    # 4. 独立子进程跑 2K 贴图绘制 + 归一化 + 无损 360° 展台生成
+    _run([sys.executable, str(script_path), "--stage", "paint", *common])
+
+    print(f"[hy3d] === 全部阶段完成 | 总耗时={time.time() - t0:.1f}s ===", flush=True)
     return 0
 
 
