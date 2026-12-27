@@ -702,6 +702,8 @@ def _export_standalone_html(ply_path: Path, html_path: Path, logger: _TeeLogger)
     cmd = [
         npx_bin, "--yes", "@playcanvas/splat-transform",
         "-w",
+        "-g", "cpu",
+        "-i", "5",
         str(ply_path),
         str(html_path),
     ]
