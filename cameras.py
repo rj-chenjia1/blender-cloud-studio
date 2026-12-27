@@ -1,4 +1,4 @@
-"""多机位配置模块（v2.1）：微调全景构图，更好展现前景汀步、落叶、水缸翠竹与花窗层次。"""
+"""手办棚拍多机位配置模块（bunny_figure）：正面全身、侧身 45°、背面双马尾、面部特写与俯视检查。"""
 
 from __future__ import annotations
 
@@ -8,50 +8,62 @@ from modules.scene_utils import clear_collection, get_or_create_collection
 
 CAMERA_SPECS: List[Dict[str, Any]] = [
     {
-        "name": "cam_wide",
-        "label": "全景视角",
-        "location": (3.90, -2.90, 1.38),
-        "target": (-0.35, 1.75, 1.02),
-        "lens": 28.0,
+        "name": "cam_front",
+        "label": "正面全身",
+        "location": (0.00, -0.58, 0.145),
+        "target": (0.00, 0.00, 0.116),
+        "lens": 75.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
-        "clip_end": 100.0,
-        "use_dof": False,
+        "clip_start": 0.01,
+        "clip_end": 20.0,
+        "use_dof": True,
         "aperture_fstop": 5.6,
     },
     {
-        "name": "cam_detail",
-        "label": "门角特写",
-        "location": (-0.55, 0.55, 1.05),
-        "target": (0.95, 2.70, 0.92),
-        "lens": 45.0,
+        "name": "cam_side",
+        "label": "侧身 45°",
+        "location": (0.42, -0.40, 0.145),
+        "target": (0.00, 0.00, 0.116),
+        "lens": 75.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
-        "clip_end": 100.0,
+        "clip_start": 0.01,
+        "clip_end": 20.0,
+        "use_dof": True,
+        "aperture_fstop": 5.6,
+    },
+    {
+        "name": "cam_back",
+        "label": "背面双马尾",
+        "location": (0.00, 0.58, 0.145),
+        "target": (0.00, 0.00, 0.116),
+        "lens": 75.0,
+        "sensor_width": 36.0,
+        "clip_start": 0.01,
+        "clip_end": 20.0,
+        "use_dof": True,
+        "aperture_fstop": 5.6,
+    },
+    {
+        "name": "cam_closeup",
+        "label": "面部细节特写",
+        "location": (0.04, -0.32, 0.185),
+        "target": (0.00, 0.00, 0.165),
+        "lens": 95.0,
+        "sensor_width": 36.0,
+        "clip_start": 0.01,
+        "clip_end": 20.0,
         "use_dof": True,
         "aperture_fstop": 4.0,
     },
     {
-        "name": "cam_jar",
-        "label": "水缸竹影",
-        "location": (0.65, -0.45, 1.10),
-        "target": (-1.55, 2.20, 0.72),
-        "lens": 42.0,
-        "sensor_width": 36.0,
-        "clip_start": 0.1,
-        "clip_end": 100.0,
-        "use_dof": False,
-        "aperture_fstop": 4.5,
-    },
-    {
         "name": "cam_top",
-        "label": "俯视总览",
-        "location": (0.35, 0.25, 9.20),
-        "target": (0.35, 0.26, 0.0),
-        "lens": 35.0,
+        "label": "俯视检查",
+        "location": (0.00, -0.02, 0.65),
+        "target": (0.00, 0.00, 0.10),
+        "lens": 50.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
-        "clip_end": 100.0,
+        "clip_start": 0.01,
+        "clip_end": 20.0,
         "use_dof": False,
         "aperture_fstop": 8.0,
     },
@@ -59,7 +71,7 @@ CAMERA_SPECS: List[Dict[str, Any]] = [
 
 
 def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """幂等清理并重建全部预设相机与 TRACK_TO 目标点。"""
+    """幂等清理并重建全部手办棚拍相机与 TRACK_TO 目标点。"""
     import bpy
 
     clear_collection("Cameras")
@@ -71,7 +83,7 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
 
         target_obj = bpy.data.objects.new(f"{name}_target", None)
         target_obj.empty_display_type = "PLAIN_AXES"
-        target_obj.empty_display_size = 0.25
+        target_obj.empty_display_size = 0.03
         target_obj.location = spec["target"]
         cam_col.objects.link(target_obj)
 
@@ -84,9 +96,7 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
         if spec.get("use_dof", False):
             cam_data.dof.use_dof = True
             cam_data.dof.focus_object = target_obj
-            cam_data.dof.aperture_fstop = float(spec.get("aperture_fstop", 4.0))
-        else:
-            cam_data.dof.use_dof = False
+            cam_data.dof.aperture_fstop = float(spec.get("aperture_fstop", 5.6))
 
         cam_obj = bpy.data.objects.new(name, cam_data)
         cam_obj.location = spec["location"]
@@ -99,12 +109,8 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
 
         created[name] = cam_obj
 
-    default_cam_name = "cam_wide"
-    if isinstance(config, dict):
-        active = config.get("active_cameras") or []
-        if active and active[0] in created:
-            default_cam_name = active[0]
-    if default_cam_name in created:
-        scene.camera = created[default_cam_name]
-
+    active_list = (config or {}).get("active_cameras") or ["cam_front"]
+    primary_name = active_list[0] if active_list[0] in created else "cam_front"
+    scene.camera = created[primary_name]
+    print(f"[cameras] bunny_figure 棚拍相机就绪（数量={len(created)}, 主机位={primary_name}）")
     return created

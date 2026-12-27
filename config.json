@@ -1,14 +1,14 @@
 {
-  "project_name": "courtyard",
+  "project_name": "bunny_figure",
   "drive_root": "/content/drive/MyDrive/blender_studio",
   "mode": "preview",
   "presets": {
     "preview": {
       "resolution": [1280, 720],
-      "samples": 64,
+      "samples": 96,
       "use_adaptive_sampling": true,
-      "adaptive_threshold": 0.05,
-      "bake_resolution": 1024,
+      "adaptive_threshold": 0.03,
+      "bake_resolution": 2048,
       "bake_samples": 32
     },
     "final": {
@@ -20,12 +20,12 @@
       "bake_samples": 96
     }
   },
-  "active_cameras": ["cam_wide", "cam_detail"],
+  "active_cameras": ["cam_front", "cam_side", "cam_back", "cam_closeup"],
   "render_top_inspection": true,
-  "use_pbr_textures": true,
+  "use_pbr_textures": false,
   "pbr_resolution": "2k",
   "pack_textures_in_blend": false,
-  "export_web": true,
+  "export_web": false,
   "sync_cameras_on_render_only": true,
   "sync_lighting_on_render_only": false
 }
