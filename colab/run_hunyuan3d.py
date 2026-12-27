@@ -633,8 +633,38 @@ def _stage_delight(args: argparse.Namespace, hy3d_dir: Path, inputs_dir: Path) -
     print(f"[hy3d] 去高光完成: {out_path.name} ({delighted.size}) | 耗时={time.time() - t0:.1f}s", flush=True)
 
 
-def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
-    """删除 7GB FP32 unet .bin，并将 vae/text_encoder 小 .bin 转为带 format=pt 元数据的 safetensors。"""
+def _patch_unet_modules_safetensors(mod_path: Path) -> bool:
+    """将 Tencent 硬编码的 diffusion_pytorch_model.bin 改为优先零拷贝加载 3.5GB FP16 .safetensors。"""
+    import py_compile
+
+    if not mod_path.exists():
+        return False
+    text = mod_path.read_text(encoding="utf-8")
+    if "diffusion_pytorch_model.safetensors" in text:
+        return False
+    old_line = "        unet_ckpt = torch.load(unet_ckpt_path, map_location='cpu', weights_only=True)"
+    if old_line not in text:
+        return False
+    new_block = (
+        "        unet = unet.to(torch_dtype)\n"
+        "        _safe_ckpt = os.path.join(pretrained_model_name_or_path, 'diffusion_pytorch_model.safetensors')\n"
+        "        if os.path.exists(_safe_ckpt):\n"
+        "            from safetensors.torch import load_file as _load_sf\n"
+        "            unet_ckpt = _load_sf(_safe_ckpt, device='cpu')\n"
+        "        else:\n"
+        "            unet_ckpt = torch.load(unet_ckpt_path, map_location='cpu', weights_only=True)"
+    )
+    patched = text.replace(old_line, new_block, 1)
+    # 若为 HF snapshot 符号链接，先 unlink 再写入独立文件，不污染 blobs 目录
+    if mod_path.is_symlink():
+        mod_path.unlink()
+    mod_path.write_text(patched, encoding="utf-8")
+    py_compile.compile(str(mod_path), doraise=True)
+    return True
+
+
+def _ensure_safetensors_in_paint_dir(mv_dir: Path, hy3d_dir: Path) -> None:
+    """删除 7GB FP32 unet .bin，修补 unet/modules.py 读取 FP16 safetensors，并转换 vae/text_encoder。"""
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -649,7 +679,24 @@ def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
         except OSError:
             pass
 
-    # 2. 转换 vae 与 text_encoder 的小 .bin 为 fp16 safetensors（附带 metadata={"format": "pt"} 兼容 transformers）
+    # 2. 修补 unet/modules.py：Tencent 源码硬编码 torch.load('diffusion_pytorch_model.bin')，改为优先读 .safetensors
+    patched_any = False
+    for mod_p in (
+        mv_dir / "unet" / "modules.py",
+        hy3d_dir / "hy3dgen" / "texgen" / "hunyuanpaint" / "unet" / "modules.py",
+    ):
+        if _patch_unet_modules_safetensors(mod_p):
+            print(f"[hy3d] 已修补 {mod_p} 优先加载 FP16 safetensors", flush=True)
+            patched_any = True
+    # 清理 diffusers 缓存的旧版 local/modules.py，确保重载修补后的版本
+    hf_home = Path(os.environ.get("HF_HOME", "/content/hf_cache"))
+    dm_cache = hf_home / "modules" / "diffusers_modules"
+    if dm_cache.exists():
+        shutil.rmtree(dm_cache, ignore_errors=True)
+        if patched_any:
+            print("[hy3d] 已清理 diffusers_modules 缓存以重载新版 unet/modules.py", flush=True)
+
+    # 3. 转换 vae 与 text_encoder 的小 .bin 为 fp16 safetensors（附带 metadata={"format": "pt"} 兼容 transformers）
     conversions = [
         (mv_dir / "vae" / "diffusion_pytorch_model.bin", mv_dir / "vae" / "diffusion_pytorch_model.safetensors"),
         (mv_dir / "text_encoder" / "pytorch_model.bin", mv_dir / "text_encoder" / "model.safetensors"),
@@ -740,7 +787,7 @@ def _stage_paint(
         ignore_patterns=["**/unet/*.bin", "*/unet/*.bin"],
     )
     mv_dir = Path(snap_dir) / args.paint_subfolder
-    _ensure_safetensors_in_paint_dir(mv_dir)
+    _ensure_safetensors_in_paint_dir(mv_dir, hy3d_dir)
     cfg = Hunyuan3DTexGenConfig("", str(mv_dir), args.paint_subfolder)
     pipe_paint = _PaintOnlyPipeline(cfg)
     _log_mem("paint_loaded")
