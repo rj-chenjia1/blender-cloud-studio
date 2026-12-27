@@ -71,6 +71,7 @@ def _render_viewer_html(presets: List[Dict[str, Any]], glb_base64: Optional[str]
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>blender-cloud-studio · WebGL 自由视角漫游</title>
+  <link rel="icon" href="data:," />
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html, body {{ width: 100%; height: 100%; overflow: hidden; background: #141618; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color: #f2f4f5; }}
@@ -266,19 +267,9 @@ def _render_viewer_html(presets: List[Dict[str, Any]], glb_base64: Optional[str]
 """
 
 
-def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: Tuple[str, ...]) -> Any:
+def _join_mesh_list(objs: List[Any], target_name: str) -> Any:
     import bpy
 
-    col = bpy.data.collections.get(col_name)
-    if col is None:
-        return None
-    objs = [
-        obj
-        for obj in list(col.objects)
-        if obj.type == "MESH"
-        and obj.visible_camera
-        and not any(k in obj.name for k in exclude_keywords)
-    ]
     if not objs:
         return None
 
@@ -312,6 +303,22 @@ def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: T
     joined.name = target_name
     joined.data.name = f"{target_name}_Mesh"
     return joined
+
+
+def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: Tuple[str, ...]) -> Any:
+    import bpy
+
+    col = bpy.data.collections.get(col_name)
+    if col is None:
+        return None
+    objs = [
+        obj
+        for obj in list(col.objects)
+        if obj.type == "MESH"
+        and obj.visible_camera
+        and not any(k in obj.name for k in exclude_keywords)
+    ]
+    return _join_mesh_list(objs, target_name)
 
 
 def _fallback_box_atlas_uv(obj: Any) -> None:
@@ -375,11 +382,29 @@ def _create_bake_uv(obj: Any) -> None:
         if view_area is not None:
             region = next((r for r in view_area.regions if r.type == "WINDOW"), None)
             with bpy.context.temp_override(window=window, area=view_area, region=region):
-                bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.015, correct_aspect=True)
+                bpy.ops.uv.smart_project(
+                    angle_limit=math.radians(72.0),
+                    island_margin=0.001,
+                    correct_aspect=True,
+                    scale_to_bounds=True,
+                )
+                try:
+                    bpy.ops.uv.pack_islands(margin=0.0018, rotate=True, scale=True)
+                except Exception:
+                    pass
         else:
-            bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.015, correct_aspect=True)
+            bpy.ops.uv.smart_project(
+                angle_limit=math.radians(72.0),
+                island_margin=0.001,
+                correct_aspect=True,
+                scale_to_bounds=True,
+            )
+            try:
+                bpy.ops.uv.pack_islands(margin=0.0018, rotate=True, scale=True)
+            except Exception:
+                pass
         bpy.ops.object.mode_set(mode="OBJECT")
-        print(f"[export_web] 已通过 smart_project 生成 BakeUV: {obj.name}")
+        print(f"[export_web] 已通过 smart_project + pack_islands 生成紧致 BakeUV: {obj.name}")
     except Exception as exc:
         try:
             if bpy.context.mode != "OBJECT":
@@ -423,7 +448,7 @@ def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, 
     obj.select_set(True)
 
     scene.cycles.samples = samples
-    scene.render.bake.margin = 6
+    scene.render.bake.margin = 4
     scene.render.bake.use_clear = True
     scene.render.bake.use_pass_direct = True
     scene.render.bake.use_pass_indirect = True
@@ -431,7 +456,7 @@ def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, 
 
     t0 = time.time()
     print(f"[export_web] 开始烘焙 {obj.name} ({resolution}px, {samples} spp)...")
-    bpy.ops.object.bake(type="COMBINED", margin=6, use_clear=True)
+    bpy.ops.object.bake(type="COMBINED", margin=4, use_clear=True)
     print(f"[export_web] 烘焙完成 {obj.name} | 耗时={time.time() - t0:.2f}s")
 
     orig_fmt = scene.render.image_settings.file_format
@@ -447,11 +472,18 @@ def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, 
     bpy.data.images.remove(img)
 
 
-def _apply_unlit_baked_material(obj: Any, jpg_path: Path, mat_name: str) -> None:
+def _apply_unlit_baked_material(
+    obj: Any,
+    jpg_path: Path,
+    mat_name: str,
+    backface_culling: bool = False,
+) -> None:
     import bpy
 
     mat = bpy.data.materials.new(name=mat_name)
     mat.use_nodes = True
+    if backface_culling:
+        mat.use_backface_culling = True
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
     nodes.clear()
@@ -524,21 +556,66 @@ def main() -> None:
     print(f"[export_web] project={project_name} | mode={mode} | bake={bake_res}px/{bake_samples}spp | device={device_info['backend']}")
 
     t_total = time.time()
-    arch_obj = _join_collection_meshes("Architecture", "Courtyard_Architecture_Baked", ("Shadow_Caster",))
-    props_obj = _join_collection_meshes("Props", "Courtyard_Props_Baked", ("Shadow_Caster",))
-    bake_targets = [(obj, paths["web"] / f"baked_{obj.name}.jpg") for obj in (arch_obj, props_obj) if obj is not None]
+    arch_col = bpy.data.collections.get("Architecture")
+    arch_objs = (
+        [
+            o for o in list(arch_col.objects)
+            if o.type == "MESH" and o.visible_camera and "Shadow_Caster" not in o.name
+        ]
+        if arch_col is not None
+        else []
+    )
+    ceiling_objs = (
+        [
+            o for o in list(arch_col.objects)
+            if o.type == "MESH" and o.visible_camera and o.name.startswith("Ceiling_") and "Shadow_Caster" in o.name
+        ]
+        if arch_col is not None
+        else []
+    )
+
+    props_col = bpy.data.collections.get("Props")
+    hero_names = ("Prop_Computer_Desk_Setup", "Prop_Kitchen_Extras", "Prop_Kitchen_Side_Shelf")
+    hero_objs = (
+        [
+            o for o in list(props_col.objects)
+            if o.type == "MESH" and o.visible_camera and o.name in hero_names
+        ]
+        if props_col is not None
+        else []
+    )
+    main_prop_objs = (
+        [
+            o for o in list(props_col.objects)
+            if o.type == "MESH" and o.visible_camera and "Shadow_Caster" not in o.name and o.name not in hero_names
+        ]
+        if props_col is not None
+        else []
+    )
+
+    target_specs = [
+        (_join_mesh_list(arch_objs, "Courtyard_Architecture_Baked"), bake_res, bake_samples, False),
+        (_join_mesh_list(ceiling_objs, "Courtyard_Ceiling_Baked"), min(bake_res, 512), min(bake_samples, 16), True),
+        (_join_mesh_list(hero_objs, "Courtyard_Props_Hero_Baked"), bake_res, bake_samples, False),
+        (_join_mesh_list(main_prop_objs, "Courtyard_Props_Baked"), bake_res, bake_samples, False),
+    ]
+    bake_targets = [
+        (obj, paths["web"] / f"baked_{obj.name}.jpg", res, spp, cull)
+        for obj, res, spp, cull in target_specs
+        if obj is not None
+    ]
     if not bake_targets:
         raise RuntimeError("未找到可烘焙的 Architecture/Props 网格对象")
 
-    for obj, _ in bake_targets:
+    for obj, _, _, _, _ in bake_targets:
         _create_bake_uv(obj)
-    for obj, jpg_path in bake_targets:
-        _bake_object_combined(scene, obj, jpg_path, bake_res, bake_samples)
-    for obj, jpg_path in bake_targets:
-        _apply_unlit_baked_material(obj, jpg_path, f"Mat_Unlit_{obj.name}")
+    for obj, jpg_path, res, spp, _ in bake_targets:
+        _bake_object_combined(scene, obj, jpg_path, res, spp)
+    for obj, jpg_path, _, _, cull in bake_targets:
+        _apply_unlit_baked_material(obj, jpg_path, f"Mat_Unlit_{obj.name}", backface_culling=cull)
 
     bpy.ops.object.select_all(action="DESELECT")
-    for obj, _ in bake_targets:
+    for obj, _, _, _, _ in bake_targets:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = bake_targets[0][0]
 
@@ -560,7 +637,7 @@ def main() -> None:
     standalone_html = paths["viewer_standalone"]
     standalone_html.write_text(_render_viewer_html(cam_presets, glb_base64=glb_b64), encoding="utf-8")
 
-    for _, jpg_path in bake_targets:
+    for _, jpg_path, _, _, _ in bake_targets:
         try:
             jpg_path.unlink()
         except OSError:

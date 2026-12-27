@@ -161,12 +161,12 @@ def setup_lighting(scene: Any) -> Any:
         name="Light_Kitchen_Ceiling",
         location=(1.10, 2.80, 2.42),
         rot_xyz_deg=(0.0, 0.0, 0.0),
-        energy=58.0,
+        energy=44.0,
         color=(1.0, 0.975, 0.935),
         shape="DISK",
         size=0.28,
         size_y=0.28,
-        spread_deg=100.0,
+        spread_deg=88.0,
         collection=light_col,
     )
 
@@ -175,24 +175,24 @@ def setup_lighting(scene: Any) -> Any:
         name="Light_Corridor_Downlight_1",
         location=(2.06, 2.20, 2.60),
         rot_xyz_deg=(0.0, 0.0, 0.0),
-        energy=18.0,
+        energy=13.0,
         color=(1.0, 0.97, 0.93),
         shape="DISK",
         size=0.18,
         size_y=0.18,
-        spread_deg=95.0,
+        spread_deg=88.0,
         collection=light_col,
     )
     _add_area_light(
         name="Light_Corridor_Downlight_2",
         location=(2.06, 0.85, 2.60),
         rot_xyz_deg=(0.0, 0.0, 0.0),
-        energy=32.0,
+        energy=24.0,
         color=(1.0, 0.975, 0.935),
         shape="DISK",
         size=0.24,
         size_y=0.24,
-        spread_deg=100.0,
+        spread_deg=92.0,
         collection=light_col,
     )
 

@@ -471,8 +471,8 @@ def _build_north_window_and_curtains(mats: Dict[str, Any], col: Any) -> None:
 
     # 窗帘轨道 + 高细分 8 褶钢蓝窗帘
     _create_box("Curtain_Track", (0.03, 3.17), (7.65, 7.71), (2.63, 2.67), mats["plastic_white_appliance"], col)
-    _build_pleated_curtain("Curtain_Left", (0.04, 0.74), 7.68, (0.03, 2.63), mats["curtain_steel_blue"], col, folds=8, amplitude=0.044)
-    _build_pleated_curtain("Curtain_Right", (2.46, 3.16), 7.68, (0.03, 2.63), mats["curtain_steel_blue"], col, folds=8, amplitude=0.044)
+    _build_pleated_curtain("Curtain_Left", (0.04, 0.74), 7.68, (0.005, 2.63), mats["curtain_steel_blue"], col, folds=8, amplitude=0.044)
+    _build_pleated_curtain("Curtain_Right", (2.46, 3.16), 7.68, (0.005, 2.63), mats["curtain_steel_blue"], col, folds=8, amplitude=0.044)
 
     # 晾衣杆 + 自然垂挂黑色 T 恤（位于左侧窗边，与实拍 IMG20261227133644 一致，不遮挡中窗景观）
     _create_cylinder("Drying_Rod_Pole", 0.013, 2.24, (1.60, 7.98, 2.38), mats["metal_stainless"], col, rot_xyz_deg=(0.0, 90.0, 0.0), segments=16)

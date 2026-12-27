@@ -581,12 +581,17 @@ def _create_subdivided_cloth_sheet(
             ly = (y0 + (y1 - y0) * ty) - cy
             wx = cx + lx * ca - ly * sa
             wy = cy + lx * sa + ly * ca
-            # 初始轻微抓皱起拱，让重力下落后自动形成自然不对称褶皱
-            bunch = wave_amp * (
-                math.sin((tx * 2.8 + ty * 2.2) * math.pi + phase)
-                + 0.45 * math.cos((tx * 5.2 - ty * 3.8) * math.pi + phase)
-            )
-            z = z_start + abs(bunch) * 0.9 + 0.025 * math.sin(tx * math.pi) * math.sin(ty * math.pi)
+            # 柔和宽阔的斜向大折痕与自然垂坠（避免规则凹凸圆泡）
+            diag = tx * 0.85 + ty * 0.55
+            env_x = math.sin(tx * math.pi)
+            env_y = math.sin(ty * math.pi)
+            broad_mound = (env_x ** 0.7) * (env_y ** 0.6) * (0.042 + 0.032 * math.sin(diag * 1.6 * math.pi + phase))
+            soft_crease = wave_amp * (
+                0.55 * math.sin(diag * 2.2 * math.pi + phase)
+                + 0.25 * math.sin((tx * 1.4 - ty * 1.9) * math.pi + phase * 1.3)
+                + 0.12 * math.cos((ty * 3.1 + tx * 0.8) * math.pi + phase * 0.7)
+            ) * (env_x ** 0.4) * (env_y ** 0.4)
+            z = z_start + max(0.0, broad_mound + soft_crease)
             row.append(bm.verts.new((wx, wy, z)))
         grid.append(row)
 
@@ -627,10 +632,10 @@ def _bake_cloth_physics_onto_bed(
         s = cm.settings
         s.quality = 6
         s.mass = 0.42
-        s.tension_stiffness = 10.0
-        s.compression_stiffness = 10.0
-        s.bending_stiffness = 0.80
-        s.air_damping = 2.4
+        s.tension_stiffness = 6.0
+        s.compression_stiffness = 6.0
+        s.bending_stiffness = 0.28
+        s.air_damping = 1.6
         cs = cm.collision_settings
         cs.use_collision = True
         cs.distance_min = 0.012
@@ -751,18 +756,18 @@ def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
 
     bed_obj = asm.finalize(col, smooth=True)
 
-    # 5. 三层高蓬松度真实 Blender CLOTH 物理揉皱被堆（深灰绒毯 + 浅蓝绒毯 + 奶白蓬松大豆被）
+    # 5. 三层柔和宽褶皱真实 Blender CLOTH 物理被堆（深灰绒毯 + 浅蓝绒毯 + 奶白蓬松大豆被）
     try:
         grey_obj = _create_subdivided_cloth_sheet(
             "Bed_Grey_Velvet_Sim",
             x_range=(0.76, 1.62),
             y_range=(6.02, 7.08),
-            z_start=0.58,
+            z_start=0.53,
             mat=mats["blanket_grey_velvet"],
             col=col,
             nx=34,
             ny=28,
-            wave_amp=0.11,
+            wave_amp=0.042,
             phase=0.4,
             tilt_deg=-6.0,
         )
@@ -770,12 +775,12 @@ def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
             "Bed_Fleece_Blanket_Sim",
             x_range=(0.90, 1.56),
             y_range=(6.12, 7.04),
-            z_start=0.66,
+            z_start=0.59,
             mat=mats["blanket_sky_fleece"],
             col=col,
             nx=34,
             ny=28,
-            wave_amp=0.095,
+            wave_amp=0.038,
             phase=1.3,
             tilt_deg=5.0,
         )
@@ -783,21 +788,21 @@ def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
             "Bed_Soybean_Duvet_Sim",
             x_range=(1.26, 2.04),
             y_range=(5.94, 7.16),
-            z_start=0.64,
+            z_start=0.63,
             mat=mats["duvet_cream_white"],
             col=col,
             nx=36,
             ny=30,
-            wave_amp=0.105,
+            wave_amp=0.048,
             phase=2.2,
             tilt_deg=9.0,
         )
         _bake_cloth_physics_onto_bed(
             bed_obj,
-            [(grey_obj, 0.026), (blanket_obj, 0.024), (duvet_obj, 0.042)],
-            frames=28,
+            [(grey_obj, 0.024), (blanket_obj, 0.022), (duvet_obj, 0.046)],
+            frames=34,
         )
-        print("[props] 已完成 3 层高蓬松度床品 Blender CLOTH 物理重力垂坠模拟与烘焙")
+        print("[props] 已完成 3 层柔和折痕床品 Blender CLOTH 物理重力垂坠模拟与烘焙")
     except Exception as exc:
         print(f"[props] 警告: CLOTH 物理模拟回退程序化曲面: {exc}")
 
@@ -876,7 +881,7 @@ def _build_computer_desk_setup(mats: Dict[str, Any], col: Any) -> None:
     asm.add_box((0.055, 0.095), (5.30, 5.56), (0.74, 0.855), "plastic_white_appliance", bevel=0.004, rot_xyz_deg=(0.0, -6.0, 0.0))
     for a_idx in range(5):
         ay = 5.325 + a_idx * 0.052
-        asm.add_box((0.062, 0.070), (ay - 0.013, ay + 0.013), (0.85, 1.005), "plastic_white_appliance", bevel=0.0015, rot_xyz_deg=(0.0, -6.0, 0.0))
+        asm.add_box((0.064, 0.069), (ay - 0.0095, ay + 0.0095), (0.85, 1.005), "plastic_white_appliance", bevel=0.0015, rot_xyz_deg=(0.0, -6.0, 0.0))
     # 粉色蓬松毛绒布团（垫在路由器与插排之间，还原 IMG20261227133633）
     asm.add_sculpted_cloth_sheet(
         (0.095, 0.175),
@@ -1063,6 +1068,51 @@ def _build_side_shelf_armchair_and_fan(mats: Dict[str, Any], col: Any) -> None:
     fan.finalize(col, smooth=True)
 
 
+def _add_draped_garment(
+    asm: _MeshAssembler,
+    x_range: Tuple[float, float],
+    y_center: float,
+    z_bot: float,
+    z_top: float,
+    mat_key: str,
+    phase: float = 0.0,
+) -> None:
+    """建造带自然垂直褶皱与肩部收弧的悬挂衣物（告别僵硬灰方块）。"""
+    nx, nz = 12, 8
+    x0, x1 = x_range
+    before = set(asm.bm.faces)
+    front_g, back_g = [], []
+    for iz in range(nz + 1):
+        tz = iz / nz
+        z = z_bot + (z_top - z_bot) * tz
+        shoulder_scale = 0.88 + 0.12 * math.sin(min(1.0, tz * 1.15) * math.pi * 0.5)
+        cx = (x0 + x1) * 0.5
+        half_w = (x1 - x0) * 0.5 * (0.94 + 0.06 * math.sin(tz * math.pi)) * shoulder_scale
+        half_t = 0.024 + 0.014 * (1.0 - tz * 0.45)
+        rf, rb = [], []
+        for ix in range(nx + 1):
+            tx = ix / nx
+            x = cx + (tx * 2.0 - 1.0) * half_w
+            pleat = (0.016 * math.sin(tx * 3.5 * math.pi + phase) + 0.008 * math.cos(tx * 7.0 * math.pi - phase)) * (1.0 - 0.55 * tz)
+            sway = 0.010 * math.sin(tz * math.pi + phase)
+            rf.append(asm.bm.verts.new((x, y_center - half_t + pleat + sway, z)))
+            rb.append(asm.bm.verts.new((x, y_center + half_t + pleat * 0.8 + sway, z)))
+        front_g.append(rf)
+        back_g.append(rb)
+
+    for iz in range(nz):
+        for ix in range(nx):
+            asm.bm.faces.new((front_g[iz][ix], front_g[iz][ix + 1], front_g[iz + 1][ix + 1], front_g[iz + 1][ix]))
+            asm.bm.faces.new((back_g[iz][ix + 1], back_g[iz][ix], back_g[iz + 1][ix], back_g[iz + 1][ix + 1]))
+    for iz in range(nz):
+        asm.bm.faces.new((back_g[iz][0], front_g[iz][0], front_g[iz + 1][0], back_g[iz + 1][0]))
+        asm.bm.faces.new((front_g[iz][nx], back_g[iz][nx], back_g[iz + 1][nx], front_g[iz + 1][nx]))
+    for ix in range(nx):
+        asm.bm.faces.new((front_g[0][ix + 1], front_g[0][ix], back_g[0][ix], back_g[0][ix + 1]))
+        asm.bm.faces.new((front_g[nz][ix], front_g[nz][ix + 1], back_g[nz][ix + 1], back_g[nz][ix]))
+    asm._assign_new_faces(before, mat_key)
+
+
 def _build_portable_wardrobe_and_luggage(mats: Dict[str, Any], col: Any, ph_loaded: set) -> None:
     """东墙藏青色拉链布衣柜 + 黑色拉杆箱 + 窗角纸箱。"""
     w = _MeshAssembler("Prop_Portable_Navy_Wardrobe", mats)
@@ -1080,16 +1130,16 @@ def _build_portable_wardrobe_and_luggage(mats: Dict[str, Any], col: Any, ph_load
             w.add_cylinder((gx, gy, 0.85), 0.009, 0.009, 1.70, "metal_dark_frame", segments=10)
     w.add_cylinder((2.92, 5.92, 1.54), 0.009, 0.009, 1.02, "metal_dark_frame", rot_xyz_deg=(90.0, 0.0, 0.0), segments=12)
     w.add_cylinder((2.92, 5.92, 0.72), 0.009, 0.009, 1.02, "metal_dark_frame", rot_xyz_deg=(90.0, 0.0, 0.0), segments=12)
-    # 挂在杆上的深黑与灰上衣 + 细衣架
-    for cy, mat_k, h in (
+    # 挂在杆上的柔和褶皱深黑与灰上衣 + 细衣架
+    for idx, (cy, mat_k, h) in enumerate((
         (5.60, "clothes_black", 0.66),
         (5.82, "clothes_black", 0.70),
         (6.04, "sofa_dark_grey", 0.62),
         (6.22, "clothes_black", 0.68),
-    ):
+    )):
         w.add_rod((2.92, cy, 1.54), (2.77, cy, 1.46), 0.003, "metal_stainless", segments=6)
         w.add_rod((2.92, cy, 1.54), (3.07, cy, 1.46), 0.003, "metal_stainless", segments=6)
-        w.add_box((2.76, 3.08), (cy - 0.038, cy + 0.038), (1.47 - h, 1.47), mat_k, bevel=0.014)
+        _add_draped_garment(w, (2.76, 3.08), cy, 1.47 - h, 1.47, mat_k, phase=idx * 1.3)
     w.finalize(col, smooth=True)
 
     # 黑色 24 寸拉杆箱（带双金属伸缩拉杆）+ 黑袋 + 快递纸箱
@@ -1202,7 +1252,7 @@ def _add_crinkled_bag(
     mat_key: str,
     phase: float = 0.0,
 ) -> None:
-    """建造底部贴合台面、表面带高频褶皱并带提手耳环的半透明白色塑料袋。"""
+    """建造底部贴合台面、柔和塌陷折叠的半透明白色塑料袋。"""
     import bmesh
     import mathutils
 
@@ -1215,29 +1265,18 @@ def _add_crinkled_bag(
         nx, ny, nz = v.co.x, v.co.y, v.co.z
         crinkle = (
             1.0
-            + 0.14 * math.sin(nx * 7.5 + phase) * math.cos(ny * 6.8 - phase)
-            + 0.09 * math.sin((nz * 9.0 + nx * 5.2) + phase * 1.7)
-            + 0.05 * math.cos(ny * 13.0 - nz * 8.0)
+            + 0.16 * math.sin(nx * 6.2 + phase) * math.cos(ny * 5.8 - phase)
+            + 0.08 * math.sin((nz * 7.5 + nx * 4.6) + phase * 1.7)
+            + 0.05 * math.cos(ny * 10.5 - nz * 6.5)
         )
         px = cx + nx * rx * crinkle
         py = cy + ny * ry * crinkle
-        # 上部略收拢成扎口团状，底部平滑压平在 z_base
-        pz = z_base + (nz * 0.5 + 0.5) * (rz * 2.0) * (0.88 + 0.14 * crinkle)
-        if nz < -0.55:
-            pz = z_base + max(0.0, (nz + 0.85) * 0.025)
+        # 柔和塌陷压扁贴合台面，避免球状/蒜头轮廓
+        pz = z_base + ((nz * 0.5 + 0.5) ** 1.15) * (rz * 1.65) * (0.86 + 0.14 * crinkle)
+        if nz < -0.50:
+            pz = z_base + max(0.0, (nz + 0.85) * 0.015)
         v.co = mathutils.Vector((px, py, max(z_base, pz)))
     asm._assign_new_faces(before, mat_key)
-
-    # 袋口两只翘起的塑料提手耳
-    top_z = z_base + rz * 1.78
-    for side in (-1.0, 1.0):
-        ear_pts = [
-            (cx + side * rx * 0.18, cy, top_z - 0.01),
-            (cx + side * rx * 0.34, cy + side * ry * 0.12, top_z + 0.032),
-            (cx + side * rx * 0.12, cy - side * ry * 0.10, top_z + 0.048),
-            (cx + side * rx * 0.04, cy, top_z),
-        ]
-        asm.add_cable_polyline(ear_pts, 0.006, mat_key, segments=6)
 
 
 def _add_hinged_flap(
@@ -1380,10 +1419,9 @@ def _build_kitchen_appliances_and_props(mats: Dict[str, Any], col: Any, ph_loade
     _add_hinged_flap(asm, (bx0, by0, bz1), (bx1, by0, bz1), (0.0, -1.0), 0.075, 48.0, "cardboard_kraft")
     _add_hinged_flap(asm, (bx0, by1, bz1), (bx1, by1, bz1), (0.0, 1.0), 0.075, 32.0, "cardboard_kraft")
 
-    # 6. 台面 3 只揉皱半透明白色塑料袋（严格落在厨房石英石台面 X∈[0.05,0.59], Y∈[2.46,3.52], Z=0.82）
-    _add_crinkled_bag(asm, (0.135, 3.26), 0.82, (0.072, 0.068, 0.062), "plastic_bag_translucent", phase=0.4)
-    _add_crinkled_bag(asm, (0.145, 3.43), 0.82, (0.080, 0.070, 0.074), "plastic_bag_translucent", phase=2.1)
-    _add_crinkled_bag(asm, (0.515, 2.59), 0.82, (0.070, 0.064, 0.058), "plastic_bag_translucent", phase=4.0)
+    # 6. 台面沃柑箱后侧 2 只扁平揉皱半透明白色塑料袋（严格落在厨房石英石台面 X∈[0.05,0.23], Y∈[3.17,3.52], Z=0.82）
+    _add_crinkled_bag(asm, (0.125, 3.24), 0.82, (0.068, 0.064, 0.040), "plastic_bag_translucent", phase=0.4)
+    _add_crinkled_bag(asm, (0.135, 3.43), 0.82, (0.072, 0.066, 0.046), "plastic_bag_translucent", phase=2.1)
 
     asm.finalize(col, smooth=True)
 
