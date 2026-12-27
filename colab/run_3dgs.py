@@ -196,37 +196,29 @@ def _run_pycolmap_sfm(
     logger.log(f"启动 pycolmap ({getattr(pycolmap, '__version__', 'unknown')}) 特征提取...")
     t0 = time.time()
 
-    # 兼容 pycolmap 3.10 ~ 3.13+ API，并在无头环境 GPU/OpenGL 不可用时自动回退 CPU
-    extract_sig = inspect.signature(pycolmap.extract_features)
+    # 兼容 pycolmap 3.10 ~ 4.2+（pybind11 builtin 不支持 inspect.signature，直接传参并在无头 GPU 不可用时回退 CPU）
+    reader_opts = pycolmap.ImageReaderOptions()
+    reader_opts.camera_model = "OPENCV"
     extract_kwargs: Dict[str, Any] = {
         "database_path": str(db_path),
         "image_path": str(raw_images_dir),
+        "camera_mode": pycolmap.CameraMode.SINGLE,
+        "reader_options": reader_opts,
     }
-    if "camera_mode" in extract_sig.parameters and hasattr(pycolmap, "CameraMode"):
-        extract_kwargs["camera_mode"] = pycolmap.CameraMode.SINGLE
-    if "camera_model" in extract_sig.parameters:
-        extract_kwargs["camera_model"] = "OPENCV"
     try:
         pycolmap.extract_features(**extract_kwargs)
     except Exception as exc:
-        if "device" in extract_sig.parameters and hasattr(pycolmap, "Device"):
-            logger.log(f"GPU 特征提取异常 ({exc})，自动切换 CPU 模式重试...")
-            extract_kwargs["device"] = pycolmap.Device.cpu
-            pycolmap.extract_features(**extract_kwargs)
-        else:
-            raise
+        logger.log(f"GPU 特征提取异常 ({exc})，自动切换 CPU 模式重试...")
+        extract_kwargs["device"] = pycolmap.Device.cpu
+        pycolmap.extract_features(**extract_kwargs)
     logger.log(f"特征提取完成 ({time.time() - t0:.1f}s)，启动全连接匹配（自动闭环）...")
 
     t1 = time.time()
-    match_sig = inspect.signature(pycolmap.match_exhaustive)
     try:
         pycolmap.match_exhaustive(database_path=str(db_path))
     except Exception as exc:
-        if "device" in match_sig.parameters and hasattr(pycolmap, "Device"):
-            logger.log(f"GPU 特征匹配异常 ({exc})，自动切换 CPU 模式重试...")
-            pycolmap.match_exhaustive(database_path=str(db_path), device=pycolmap.Device.cpu)
-        else:
-            raise
+        logger.log(f"GPU 特征匹配异常 ({exc})，自动切换 CPU 模式重试...")
+        pycolmap.match_exhaustive(database_path=str(db_path), device=pycolmap.Device.cpu)
     logger.log(f"特征匹配完成 ({time.time() - t1:.1f}s)，启动增量式 SfM 位姿求解...")
 
     t2 = time.time()
@@ -338,6 +330,8 @@ def _load_colmap_dataset(
 
     sorted_imgs = sorted(rec.images.values(), key=lambda im: im.name)
     for im in sorted_imgs:
+        if hasattr(im, "has_pose") and not im.has_pose:
+            continue
         img_path = images_dir / im.name
         if not img_path.is_file():
             continue
