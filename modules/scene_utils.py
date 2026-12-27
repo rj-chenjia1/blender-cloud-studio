@@ -1,4 +1,4 @@
-"""公共场景与渲染配置工具（适配 Blender 4.2 LTS 无头模式）。"""
+"""公共场景与渲染配置工具（适配 Blender 4.2 LTS 无头模式，v2.0）。"""
 
 from __future__ import annotations
 
@@ -74,20 +74,29 @@ def get_drive_paths(
     )
     root = Path(root_raw).expanduser()
     assets = root / "assets"
+    textures = assets / "textures"
     bin_dir = root / "bin"
     builds = root / "builds"
     renders = root / "renders"
+    web = root / "web"
     logs = root / "logs"
     return {
         "root": root,
         "assets": assets,
+        "textures": textures,
         "bin": bin_dir,
         "builds": builds,
         "renders": renders,
+        "web": web,
         "logs": logs,
         "world_blend": builds / "world.blend",
+        "contact_report": builds / "contact_report.json",
         "status_file": root / "status.txt",
         "manifest_file": renders / "manifest.json",
+        "web_manifest": web / "web_manifest.json",
+        "scene_glb": web / "scene.glb",
+        "viewer_standalone": web / "viewer_standalone.html",
+        "viewer_index": web / "index.html",
         "last_run_log": logs / "last_run.log",
     }
 
@@ -133,7 +142,7 @@ def clear_collection(name: str) -> Any:
 
 
 def set_smooth_shading(obj: Any, smooth: bool = True) -> None:
-    """Blender 4.2 兼容平滑着色（禁止使用已移除的 mesh.use_auto_smooth）。"""
+    """Blender 4.2 兼容平滑着色（不使用已移除的平滑法线旧属性）。"""
     mesh = getattr(obj, "data", None)
     if mesh is None or not hasattr(mesh, "polygons"):
         return
@@ -205,19 +214,22 @@ def configure_cycles_render(
     except Exception:
         denoiser_used = getattr(scene.cycles, "denoiser", "UNKNOWN")
 
-    # 色彩管理：Blender 4.2 AgX
+    # 色彩管理：Blender 4.2 AgX 中高对比度 + 轻微压低曝光，杜绝高光洗白
     try:
         scene.view_settings.view_transform = "AgX"
     except Exception:
         pass
     try:
-        scene.view_settings.look = "None"
+        scene.view_settings.look = "AgX - Medium High Contrast"
     except Exception:
-        pass
-    scene.view_settings.exposure = 0.0
+        try:
+            scene.view_settings.look = "None"
+        except Exception:
+            pass
+    scene.view_settings.exposure = -0.35
     scene.view_settings.gamma = 1.0
 
-    # 自动检测并启用 Cycles GPU
+    # 自动检测并启用 Cycles GPU（必要时先尝试激活 cycles 插件）
     cycles_addon = bpy.context.preferences.addons.get("cycles")
     if cycles_addon is None:
         try:
@@ -238,6 +250,8 @@ def configure_cycles_render(
             "gpus": gpu_names,
             "denoiser": denoiser_used,
             "view_transform": scene.view_settings.view_transform,
+            "look": scene.view_settings.look,
+            "exposure": scene.view_settings.exposure,
         }
     elif allow_cpu or not require_gpu:
         scene.cycles.device = "CPU"
@@ -252,6 +266,8 @@ def configure_cycles_render(
             "gpus": [],
             "denoiser": denoiser_used,
             "view_transform": scene.view_settings.view_transform,
+            "look": scene.view_settings.look,
+            "exposure": scene.view_settings.exposure,
         }
     else:
         raise RuntimeError(

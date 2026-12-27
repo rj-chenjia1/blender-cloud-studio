@@ -1,11 +1,11 @@
-"""建筑结构模块：青石板院地、L型粉白墙、黛瓦挑檐与双扇旧木门。
+"""建筑结构模块（v2.0）：青石院地、L型粉白墙、西墙木格花窗、门墩、封檐板与双扇旧木门。
 
 统一世界坐标系约定（单位：米，地面 Z = 0）：
 - 青石板院地：X ∈ [-4.5, 8.5], Y ∈ [-4.5, 8.5], Z ∈ [-0.12, 0.0]
-- 北墙（含真实三段门洞）：内面 Y = 2.84, 外面 Y = 3.16, X ∈ [-3.16, 5.2], Z ∈ [0.0, 3.2]
+- 北墙（三段实体门洞）：内面 Y = 2.84, 外面 Y = 3.16, X ∈ [-3.16, 5.2], Z ∈ [0.0, 3.2]
   - 门洞开口：X ∈ [0.4, 2.0], Z ∈ [0.0, 2.35]
 - 西墙：内面 X = -2.84, 外面 X = -3.16, Y ∈ [-3.2, 2.84], Z ∈ [0.0, 3.2]
-- 黛瓦挑檐：于 Z = 3.2 向院内悬挑 0.50m，带木椽条与半圆筒瓦垄
+  - 西墙花窗：X = -2.84 内侧, Y ∈ [-0.85, 0.55], Z ∈ [1.15, 2.30]
 """
 
 from __future__ import annotations
@@ -97,7 +97,6 @@ def _create_tile_mesh(name: str, length: float, radius: float, segments: int = 8
     for i in range(segments):
         bm.faces.new((front_verts[i], front_verts[i + 1], back_verts[i + 1], back_verts[i]))
 
-    # 檐口瓦当封口半圆面
     bm.faces.new(front_verts)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
@@ -108,12 +107,12 @@ def _create_tile_mesh(name: str, length: float, radius: float, segments: int = 8
 
 
 def _build_eave_north(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> None:
-    """北墙顶部向院内（-Y）悬挑的黛瓦挑檐与木椽。"""
+    """北墙顶部向院内（-Y）悬挑的黛瓦挑檐、木椽与封檐板。"""
+    import bpy
     import mathutils
 
     slope_deg = 20.0
     slope_rad = math.radians(slope_deg)
-    # 屋檐跨度：X ∈ [-3.22, 5.26]，从 Y=3.26 向院内悬挑至 Y=2.34（总进深 0.92m）
     eave_len = 8.48
     eave_depth = 0.96
     eave_center_x = (-3.22 + 5.26) * 0.5
@@ -131,6 +130,16 @@ def _build_eave_north(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> 
     board.location = (eave_center_x, eave_center_y, eave_center_z)
     board.rotation_euler = (slope_rad, 0.0, 0.0)
 
+    # 檐口封檐木板（收口整齐）
+    _create_box(
+        "Eave_North_Fascia",
+        (-3.22, 5.26),
+        (2.31, 2.35),
+        (3.07, 3.16),
+        mats["old_wood"],
+        collection,
+    )
+
     # 屋脊压顶条
     _create_box(
         "Eave_North_Ridge",
@@ -142,7 +151,6 @@ def _build_eave_north(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> 
         bevel_width=0.015,
     )
 
-    # 沿 X 间隔布置木椽条
     rafter_x = -2.90
     idx = 0
     while rafter_x <= 5.05:
@@ -159,9 +167,6 @@ def _build_eave_north(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> 
         rafter_x += 0.36
         idx += 1
 
-    # 复用共享黛瓦 Mesh 沿北墙铺设瓦垄
-    import bpy
-
     tile_x = -3.14
     t_idx = 0
     while tile_x <= 5.20:
@@ -175,13 +180,12 @@ def _build_eave_north(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> 
 
 
 def _build_eave_west(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> None:
-    """西墙顶部向院内（+X）悬挑的黛瓦挑檐与木椽。"""
+    """西墙顶部向院内（+X）悬挑的黛瓦挑檐、木椽与封檐板。"""
     import bpy
     import mathutils
 
     slope_deg = 20.0
     slope_rad = math.radians(slope_deg)
-    # 屋檐跨度：Y ∈ [-3.24, 2.86]，从 X=-3.26 向院内悬挑至 X=-2.34
     eave_len = 6.10
     eave_depth = 0.96
     eave_center_x = -2.80
@@ -198,6 +202,16 @@ def _build_eave_west(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> N
     )
     board.location = (eave_center_x, eave_center_y, eave_center_z)
     board.rotation_euler = (slope_rad, 0.0, math.pi * 0.5)
+
+    # 西墙封檐木板
+    _create_box(
+        "Eave_West_Fascia",
+        (-2.35, -2.31),
+        (-3.24, 2.35),
+        (3.07, 3.16),
+        mats["old_wood"],
+        collection,
+    )
 
     _create_box(
         "Eave_West_Ridge",
@@ -237,6 +251,52 @@ def _build_eave_west(mats: Dict[str, Any], collection: Any, tile_mesh: Any) -> N
         t_idx += 1
 
 
+def _build_west_lattice_window(mats: Dict[str, Any], collection: Any) -> None:
+    """西墙内侧中式木格花窗（X=-2.84, Y ∈ [-0.85, 0.55], Z ∈ [1.15, 2.30]）。"""
+    y0, y1 = -0.85, 0.55
+    z0, z1 = 1.15, 2.30
+    frame_t = 0.065
+
+    # 深暗窗洞背板
+    _create_box(
+        "West_Lattice_Window_Back",
+        (-2.84, -2.815),
+        (y0 + frame_t, y1 - frame_t),
+        (z0 + frame_t, z1 - frame_t),
+        mats["interior_shadow"],
+        collection,
+    )
+    # 四周深木外框
+    _create_box("West_Lattice_Window_Top", (-2.84, -2.74), (y0, y1), (z1 - frame_t, z1), mats["old_wood"], collection, bevel_width=0.005)
+    _create_box("West_Lattice_Window_Bottom", (-2.84, -2.72), (y0 - 0.04, y1 + 0.04), (z0, z0 + frame_t), mats["old_wood"], collection, bevel_width=0.006)
+    _create_box("West_Lattice_Window_Left", (-2.84, -2.74), (y0, y0 + frame_t), (z0 + frame_t, z1 - frame_t), mats["old_wood"], collection, bevel_width=0.005)
+    _create_box("West_Lattice_Window_Right", (-2.84, -2.74), (y1 - frame_t, y1), (z0 + frame_t, z1 - frame_t), mats["old_wood"], collection, bevel_width=0.005)
+
+    # 传统井字窗棂竖格与横格
+    inner_y0, inner_y1 = y0 + frame_t, y1 - frame_t
+    inner_z0, inner_z1 = z0 + frame_t, z1 - frame_t
+    for i in range(1, 5):
+        wy = inner_y0 + (inner_y1 - inner_y0) * (i / 5.0)
+        _create_box(
+            f"West_Lattice_Window_VBar_{i}",
+            (-2.805, -2.775),
+            (wy - 0.015, wy + 0.015),
+            (inner_z0, inner_z1),
+            mats["old_wood"],
+            collection,
+        )
+    for j in range(1, 4):
+        wz = inner_z0 + (inner_z1 - inner_z0) * (j / 4.0)
+        _create_box(
+            f"West_Lattice_Window_HBar_{j}",
+            (-2.805, -2.775),
+            (inner_y0, inner_y1),
+            (wz - 0.015, wz + 0.015),
+            mats["old_wood"],
+            collection,
+        )
+
+
 def _create_door_ring(
     name: str,
     location: Tuple[float, float, float],
@@ -244,7 +304,7 @@ def _create_door_ring(
     parent: Any,
     collection: Any,
 ) -> Any:
-    """制作古铜门环圆环与底座。"""
+    """制作古铜门环圆环。"""
     import bmesh
     import bpy
 
@@ -297,7 +357,7 @@ def _build_door_leaf(
     mats: Dict[str, Any],
     collection: Any,
 ) -> Any:
-    """构建单扇旧木门（含竖向木板拼缝浮雕、横向穿带与古铜门环）。"""
+    """构建单扇旧木门（含竖向拼板压条、横向穿带与古铜门环）。"""
     import bpy
 
     pivot = bpy.data.objects.new(name, None)
@@ -310,7 +370,6 @@ def _build_door_leaf(
     x0 = 0.0 if direction > 0 else -width
     x1 = width if direction > 0 else 0.0
 
-    # 主门板
     panel = _create_box(
         f"{name}_Panel",
         (x0, x1),
@@ -322,7 +381,6 @@ def _build_door_leaf(
     )
     panel.parent = pivot
 
-    # 竖向拼板压条
     plank_count = 4
     plank_w = width / plank_count
     for i in range(1, plank_count):
@@ -337,7 +395,6 @@ def _build_door_leaf(
         )
         strip.parent = pivot
 
-    # 上下与中腰横向穿带
     for idx, rz in enumerate((0.28, height * 0.50, height - 0.24)):
         rail = _create_box(
             f"{name}_Rail_{idx}",
@@ -350,7 +407,6 @@ def _build_door_leaf(
         )
         rail.parent = pivot
 
-    # 古铜门环与垫片
     ring_x = x0 + width * (0.80 if direction > 0 else 0.20)
     plate = _create_box(
         f"{name}_RingPlate",
@@ -373,7 +429,7 @@ def _build_door_leaf(
 
 
 def _build_old_wood_door(mats: Dict[str, Any], collection: Any) -> None:
-    """在北墙门洞 X ∈ [0.4, 2.0], Z ∈ [0.0, 2.35] 中组装完整门框、双扇门与青石台阶。"""
+    """在北墙门洞 X ∈ [0.4, 2.0], Z ∈ [0.0, 2.35] 中组装完整门框、双扇门、石阶与门墩。"""
     # 门前青石台阶
     _create_box(
         "Door_Step",
@@ -384,6 +440,26 @@ def _build_old_wood_door(mats: Dict[str, Any], collection: Any) -> None:
         collection,
         bevel_width=0.008,
     )
+    # 门阶两侧青石门墩（带青苔质感）
+    _create_box(
+        "Door_Pier_Left",
+        (0.16, 0.34),
+        (2.25, 2.78),
+        (0.0, 0.36),
+        mats["moss_stone"],
+        collection,
+        bevel_width=0.015,
+    )
+    _create_box(
+        "Door_Pier_Right",
+        (2.06, 2.24),
+        (2.25, 2.78),
+        (0.0, 0.36),
+        mats["moss_stone"],
+        collection,
+        bevel_width=0.015,
+    )
+
     # 门洞青石门槛基底
     _create_box(
         "Door_Stone_Threshold",
@@ -394,45 +470,12 @@ def _build_old_wood_door(mats: Dict[str, Any], collection: Any) -> None:
         collection,
         bevel_width=0.006,
     )
-    # 粗厚旧木门框（左抱框、右抱框、上过梁、下木门槛）
-    _create_box(
-        "Door_Frame_Left",
-        (0.40, 0.50),
-        (2.83, 3.07),
-        (0.10, 2.35),
-        mats["old_wood"],
-        collection,
-        bevel_width=0.005,
-    )
-    _create_box(
-        "Door_Frame_Right",
-        (1.90, 2.00),
-        (2.83, 3.07),
-        (0.10, 2.35),
-        mats["old_wood"],
-        collection,
-        bevel_width=0.005,
-    )
-    _create_box(
-        "Door_Frame_Top",
-        (0.40, 2.00),
-        (2.82, 3.08),
-        (2.23, 2.35),
-        mats["old_wood"],
-        collection,
-        bevel_width=0.006,
-    )
-    _create_box(
-        "Door_Wood_Threshold",
-        (0.50, 1.90),
-        (2.87, 3.03),
-        (0.10, 0.17),
-        mats["old_wood"],
-        collection,
-        bevel_width=0.004,
-    )
+    # 粗厚旧木门框
+    _create_box("Door_Frame_Left", (0.40, 0.50), (2.83, 3.07), (0.10, 2.35), mats["old_wood"], collection, bevel_width=0.005)
+    _create_box("Door_Frame_Right", (1.90, 2.00), (2.83, 3.07), (0.10, 2.35), mats["old_wood"], collection, bevel_width=0.005)
+    _create_box("Door_Frame_Top", (0.40, 2.00), (2.82, 3.08), (2.23, 2.35), mats["old_wood"], collection, bevel_width=0.006)
+    _create_box("Door_Wood_Threshold", (0.50, 1.90), (2.87, 3.03), (0.10, 0.17), mats["old_wood"], collection, bevel_width=0.004)
 
-    # 双扇旧木门：左扇闭合，右扇向院内微开 16°（绕 +Z 正向旋转使 -X 向量转向 -Y）
     _build_door_leaf(
         "Old_Wood_Door_Left",
         hinge_pos=(0.50, 2.94, 0.17),
@@ -449,12 +492,11 @@ def _build_old_wood_door(mats: Dict[str, Any], collection: Any) -> None:
         width=0.695,
         height=2.055,
         direction=-1.0,
-        open_angle_deg=16.0,
+        open_angle_deg=18.0,
         mats=mats,
         collection=collection,
     )
 
-    # 门洞后方暗色背板，避免微开门缝漏出亮天空
     _create_box(
         "Door_Interior_Backdrop",
         (-0.20, 2.60),
@@ -465,37 +507,45 @@ def _build_old_wood_door(mats: Dict[str, Any], collection: Any) -> None:
     )
 
 
+def _build_path_stones(mats: Dict[str, Any], collection: Any) -> None:
+    """院中通向门阶的错落青石汀步石板，增强地面层次。"""
+    stones = [
+        ("Courtyard_Path_Stone_01", (0.62, 1.66), (1.38, 1.96), (0.0, 0.022)),
+        ("Courtyard_Path_Stone_02", (0.78, 1.88), (0.58, 1.16), (0.0, 0.022)),
+        ("Courtyard_Path_Stone_03", (0.68, 1.72), (-0.22, 0.36), (0.0, 0.022)),
+    ]
+    for name, xr, yr, zr in stones:
+        _create_box(name, xr, yr, zr, mats["moss_stone"], collection, bevel_width=0.008)
+
+
 def build_architecture(mats: Dict[str, Any]) -> None:
     """组装小院全部建筑结构并放入 Architecture 集合。"""
     col = get_or_create_collection("Architecture")
 
-    # 1. 青石板院地（Z = 0 为地面基准）
-    _create_box(
-        "Courtyard_Ground",
-        (-4.5, 8.5),
-        (-4.5, 8.5),
-        (-0.12, 0.0),
-        mats["bluestone"],
-        col,
-    )
+    # 1. 青石板院地
+    _create_box("Courtyard_Ground", (-4.5, 8.5), (-4.5, 8.5), (-0.12, 0.0), mats["bluestone"], col)
+    _build_path_stones(mats, col)
 
-    # 2. 北墙（三段实体拼接形成门洞 X ∈ [0.4, 2.0], Z ∈ [0.0, 2.35]）
+    # 2. 北墙（三段实体门洞）
     _create_box("Wall_North_Left", (-3.16, 0.40), (2.84, 3.16), (0.0, 3.20), mats["white_wall"], col)
     _create_box("Wall_North_Right", (2.00, 5.20), (2.84, 3.16), (0.0, 3.20), mats["white_wall"], col)
     _create_box("Wall_North_Lintel", (0.40, 2.00), (2.84, 3.16), (2.35, 3.20), mats["white_wall"], col)
 
-    # 3. 西墙（与北墙无缝衔接）
+    # 3. 西墙
     _create_box("Wall_West", (-3.16, -2.84), (-3.20, 2.84), (0.0, 3.20), mats["white_wall"], col)
 
-    # 4. 墙根青石勒脚（墙裙微凸 0.03m，避开门洞）
+    # 4. 墙根青石勒脚
     _create_box("Wall_North_Base_Left", (-2.81, 0.40), (2.81, 2.84), (0.0, 0.45), mats["bluestone"], col)
     _create_box("Wall_North_Base_Right", (2.00, 5.20), (2.81, 2.84), (0.0, 0.45), mats["bluestone"], col)
     _create_box("Wall_West_Base", (-2.84, -2.81), (-3.20, 2.84), (0.0, 0.45), mats["bluestone"], col)
 
-    # 5. 黛瓦挑檐与木椽（复用共享瓦片 Mesh）
+    # 5. 西墙木格花窗
+    _build_west_lattice_window(mats, col)
+
+    # 6. 黛瓦挑檐与木椽
     tile_mesh = _create_tile_mesh("Dark_Tile_Mesh", length=0.98, radius=0.072, segments=8)
     _build_eave_north(mats, col, tile_mesh)
     _build_eave_west(mats, col, tile_mesh)
 
-    # 6. 旧木门与石阶
+    # 7. 旧木门与石阶
     _build_old_wood_door(mats, col)

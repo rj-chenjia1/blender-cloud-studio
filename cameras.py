@@ -1,4 +1,4 @@
-"""多机位配置模块（幂等重建 cam_wide 全景机位与 cam_detail 门角特写机位）。"""
+"""多机位配置模块（v2.0）：优化构图，新增 cam_jar 水缸特写与 cam_top 俯视总览检查机位。"""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ from modules.scene_utils import clear_collection, get_or_create_collection
 CAMERA_SPECS: List[Dict[str, Any]] = [
     {
         "name": "cam_wide",
-        "location": (3.4, -2.6, 1.55),
-        "target": (-0.35, 2.30, 1.35),
-        "lens": 32.0,
+        "label": "全景视角",
+        "location": (3.85, -2.95, 1.42),
+        "target": (-0.30, 1.85, 1.05),
+        "lens": 28.0,
         "sensor_width": 36.0,
         "clip_start": 0.1,
         "clip_end": 100.0,
@@ -20,14 +21,39 @@ CAMERA_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "cam_detail",
-        "location": (-0.35, 0.75, 1.15),
-        "target": (0.95, 2.75, 1.05),
-        "lens": 50.0,
+        "label": "门角特写",
+        "location": (-0.55, 0.55, 1.05),
+        "target": (0.95, 2.70, 0.92),
+        "lens": 45.0,
         "sensor_width": 36.0,
         "clip_start": 0.1,
         "clip_end": 100.0,
         "use_dof": True,
         "aperture_fstop": 4.0,
+    },
+    {
+        "name": "cam_jar",
+        "label": "水缸竹影",
+        "location": (0.65, -0.45, 1.10),
+        "target": (-1.55, 2.20, 0.72),
+        "lens": 42.0,
+        "sensor_width": 36.0,
+        "clip_start": 0.1,
+        "clip_end": 100.0,
+        "use_dof": False,
+        "aperture_fstop": 4.5,
+    },
+    {
+        "name": "cam_top",
+        "label": "俯视总览",
+        "location": (0.35, 0.25, 9.20),
+        "target": (0.35, 0.26, 0.0),
+        "lens": 35.0,
+        "sensor_width": 36.0,
+        "clip_start": 0.1,
+        "clip_end": 100.0,
+        "use_dof": False,
+        "aperture_fstop": 8.0,
     },
 ]
 
@@ -43,7 +69,6 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
     for spec in CAMERA_SPECS:
         name = spec["name"]
 
-        # 目标 Empty（供 TRACK_TO 与景深对焦使用）
         target_obj = bpy.data.objects.new(f"{name}_target", None)
         target_obj.empty_display_type = "PLAIN_AXES"
         target_obj.empty_display_size = 0.25
@@ -74,7 +99,6 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
 
         created[name] = cam_obj
 
-    # 默认活动相机优先取 config 中第一个有效机位，否则回退 cam_wide
     default_cam_name = "cam_wide"
     if isinstance(config, dict):
         active = config.get("active_cameras") or []

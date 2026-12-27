@@ -1,4 +1,4 @@
-"""Colab 端到端调度脚本：唯一负责状态文件 status.txt 与完整日志 logs/last_run.log 回写。"""
+"""Colab 端到端调度脚本（v2.0）：唯一负责状态文件 status.txt 与完整日志 logs/last_run.log 回写。"""
 
 from __future__ import annotations
 
@@ -85,12 +85,14 @@ def _write_error_status(status_file: Path, log_file: Path, message: str) -> None
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Blender 4.2 云端渲染端到端调度脚本")
+    parser = argparse.ArgumentParser(description="Blender 4.2 云端渲染端到端调度脚本（v2.0）")
     parser.add_argument("--config", default=None, help="自定义 config.json 路径")
     parser.add_argument("--drive-root", default=None, help="覆盖 Google Drive 根目录")
     parser.add_argument("--mode", choices=["preview", "final"], default=None, help="覆盖渲染预设模式")
     parser.add_argument("--render-only", action="store_true", help="跳过建模，直接加载 world.blend 渲染")
-    parser.add_argument("--sync-lighting", action="store_true", help="渲染时同步刷新灯光模块")
+    parser.add_argument("--sync-lighting", action="store_true", help="渲染/烘焙时同步刷新灯光模块")
+    parser.add_argument("--export-web", action="store_true", help="强制烘焙导出 WebGL 漫游网页")
+    parser.add_argument("--no-export-web", action="store_true", help="跳过 WebGL 漫游网页导出")
     parser.add_argument("--blender-bin", default=None, help="Blender 可执行文件路径（默认读 BLENDER_BIN 或 PATH）")
     parser.add_argument("--allow-cpu", action="store_true", help="无 GPU 时允许回退 CPU 调试")
     return parser.parse_args()
@@ -102,13 +104,20 @@ def main() -> int:
     mode, _ = get_active_preset(config, mode_override=args.mode)
     paths = get_drive_paths(config, drive_root_override=args.drive_root)
 
-    # 自动确保云盘标准目录齐全
-    for key in ("assets", "bin", "builds", "renders", "logs"):
+    # 自动确保云盘标准目录齐全（含贴图缓存与 WebGL 导出目录）
+    for key in ("assets", "textures", "bin", "builds", "renders", "web", "logs"):
         ensure_dir(paths[key])
 
     status_file = paths["status_file"]
     log_file = paths["last_run_log"]
     manifest_file = paths["manifest_file"]
+    web_manifest_file = paths["web_manifest"]
+
+    do_export_web = bool(config.get("export_web", True))
+    if args.export_web:
+        do_export_web = True
+    if args.no_export_web:
+        do_export_web = False
 
     blender_bin = _resolve_blender_bin(args.blender_bin)
     if not blender_bin or (not Path(blender_bin).is_file() and shutil.which(blender_bin) is None):
@@ -118,8 +127,7 @@ def main() -> int:
         print(f"[runner] {err_msg}", file=sys.stderr)
         return 1
 
-    # 写入开始状态
-    _write_text_durable(status_file, f"RENDERING | {_now_iso()} | mode={mode}\n")
+    _write_text_durable(status_file, f"RENDERING | {_now_iso()} | mode={mode} | web={do_export_web}\n")
 
     common_script_args: List[str] = []
     if args.config:
@@ -166,9 +174,27 @@ def main() -> int:
             if rc != 0:
                 raise RuntimeError(f"render_views.py 执行失败（exit code={rc}）")
 
+            if do_export_web:
+                web_args = list(common_script_args)
+                if args.sync_lighting:
+                    web_args.append("--sync-lighting")
+                export_cmd = [
+                    blender_bin,
+                    "--background",
+                    "--python-exit-code",
+                    "1",
+                    "--python",
+                    str(_REPO_ROOT / "export_web.py"),
+                    "--",
+                    *web_args,
+                ]
+                rc = _run_step(export_cmd, "export_web", log_fh)
+                if rc != 0:
+                    raise RuntimeError(f"export_web.py 执行失败（exit code={rc}）")
+
             os.fsync(log_fh.fileno())
 
-        # 校验 manifest.json 与全部 PNG 成图落盘
+        # 校验渲染清单与全部 PNG 成图落盘
         if not manifest_file.is_file():
             raise RuntimeError(f"未找到渲染清单文件: {manifest_file}")
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -183,10 +209,23 @@ def main() -> int:
                 raise RuntimeError(f"渲染输出图片不存在或为空: {img_path}")
             verified_paths.append(str(img_path))
 
-        # 同步文件系统缓存后最后回写 DONE
+        # 校验 WebGL 产物落盘
+        web_summary = ""
+        if do_export_web:
+            if not web_manifest_file.is_file():
+                raise RuntimeError(f"未找到 Web 导出清单: {web_manifest_file}")
+            wm = json.loads(web_manifest_file.read_text(encoding="utf-8"))
+            glb_path = Path(str(wm.get("scene_glb", "")))
+            standalone_path = Path(str(wm.get("viewer_standalone", "")))
+            if not glb_path.is_file() or glb_path.stat().st_size == 0:
+                raise RuntimeError(f"导出的 GLB 文件不存在或为空: {glb_path}")
+            if not standalone_path.is_file() or standalone_path.stat().st_size == 0:
+                raise RuntimeError(f"导出的单文件网页不存在或为空: {standalone_path}")
+            web_summary = f" | web={standalone_path}"
+
         if hasattr(os, "sync"):
             os.sync()
-        done_line = f"DONE | {_now_iso()} | {', '.join(verified_paths)}\n"
+        done_line = f"DONE | {_now_iso()} | {', '.join(verified_paths)}{web_summary}\n"
         _write_text_durable(status_file, done_line)
         print(f"[runner] 全部完成: {done_line.strip()}")
         return 0

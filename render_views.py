@@ -1,4 +1,4 @@
-"""入口 2：加载 world.blend、按需热更新机位/灯光、渲染指定机位并输出 manifest.json。
+"""入口 2（v2.0）：加载 world.blend、按需热更新机位/灯光、渲染激活机位及俯视检查图。
 
 注意：本脚本不直接写入 status.txt，生命周期状态统一由 colab/runner.py 维护。
 """
@@ -61,7 +61,6 @@ def main() -> None:
     bpy.ops.wm.open_mainfile(filepath=str(world_blend))
     scene = bpy.context.scene
 
-    # 热更新机位，确保 --render-only 修改 cameras.py 后立即生效
     do_sync_cameras = bool(config.get("sync_cameras_on_render_only", True))
     if args.sync_cameras:
         do_sync_cameras = True
@@ -86,14 +85,14 @@ def main() -> None:
         f"[render_views] 渲染配置 | mode={mode} | "
         f"res={scene.render.resolution_x}x{scene.render.resolution_y} | "
         f"samples={scene.cycles.samples} | device={device_info['backend']} | "
-        f"denoiser={device_info['denoiser']} | transform={device_info['view_transform']}"
+        f"transform={device_info['view_transform']} / {device_info.get('look', '')} | "
+        f"exposure={device_info.get('exposure', 0.0)}"
     )
 
     active_cameras: List[str] = list(config.get("active_cameras") or [])
     if not active_cameras:
         raise ValueError("config.json 中 active_cameras 不能为空")
 
-    # 渲染前一次性校验全部目标相机是否存在
     missing = []
     for cam_name in active_cameras:
         obj = bpy.data.objects.get(cam_name)
@@ -118,10 +117,7 @@ def main() -> None:
             raise RuntimeError(f"机位 {cam_name} 渲染输出缺失或为空: {out_path}")
 
         size_bytes = out_path.stat().st_size
-        print(
-            f"[render_views] 机位完成: {cam_name} | 耗时={elapsed:.2f}s | "
-            f"大小={size_bytes / 1024.0:.1f} KB"
-        )
+        print(f"[render_views] 机位完成: {cam_name} | 耗时={elapsed:.2f}s | 大小={size_bytes / 1024.0:.1f} KB")
         render_results.append(
             {
                 "camera": cam_name,
@@ -131,12 +127,43 @@ def main() -> None:
             }
         )
 
+    # 快速输出俯视检查图（640x640, 24 spp）用于布局与穿模复核
+    inspection_results: List[Dict[str, Any]] = []
+    if bool(config.get("render_top_inspection", True)) and "cam_top" not in active_cameras:
+        top_cam = bpy.data.objects.get("cam_top")
+        if top_cam is not None and top_cam.type == "CAMERA":
+            orig_rx, orig_ry = scene.render.resolution_x, scene.render.resolution_y
+            orig_spp = scene.cycles.samples
+            scene.render.resolution_x = 640
+            scene.render.resolution_y = 640
+            scene.cycles.samples = 24
+            scene.camera = top_cam
+            top_out = paths["renders"] / "inspection_top.png"
+            scene.render.filepath = str(top_out)
+            t0 = time.time()
+            print(f"[render_views] 开始渲染俯视检查图 -> {top_out}")
+            bpy.ops.render.render(write_still=True)
+            elapsed = time.time() - t0
+            scene.render.resolution_x, scene.render.resolution_y = orig_rx, orig_ry
+            scene.cycles.samples = orig_spp
+            if top_out.is_file() and top_out.stat().st_size > 0:
+                inspection_results.append(
+                    {
+                        "camera": "cam_top",
+                        "path": str(top_out),
+                        "size_bytes": top_out.stat().st_size,
+                        "elapsed_sec": round(elapsed, 2),
+                    }
+                )
+                print(f"[render_views] 俯视检查图完成 | 耗时={elapsed:.2f}s")
+
     manifest: Dict[str, Any] = {
         "mode": mode,
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
         "samples": scene.cycles.samples,
         "device_info": device_info,
         "renders": render_results,
+        "inspection_renders": inspection_results,
     }
     manifest_path = paths["manifest_file"]
     with manifest_path.open("w", encoding="utf-8") as fh:

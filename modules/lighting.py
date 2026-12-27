@@ -1,4 +1,4 @@
-"""灯光与环境模块：Nishita 物理天空与午后斜阳配置（幂等更新）。"""
+"""灯光与环境模块（v2.0）：精调 Nishita 物理天空与午后黄金斜阳，彻底解决过曝洗白。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ from modules.scene_utils import clear_collection, get_or_create_collection
 
 
 def setup_lighting(scene: Any) -> Any:
-    """幂等配置 World Nishita 物理天空节点，营造午后斜阳与柔和天光。
+    """幂等配置 World Nishita 物理天空节点。
 
-    说明：
-    - sun_elevation = 28°：低角度午后斜阳，可在白墙与青石地面形成修长阴影。
-    - sun_rotation = 145°：配合院落朝向，从开放院角方向斜射入北墙、旧木门与陶土水缸。
-    - bg Strength = 0.45：搭配 AgX 避免白墙高光过曝，保留材质颗粒层次。
+    参数说明：
+    - sun_elevation = 22°：黄金午后低斜阳，投影修长立体。
+    - sun_rotation = 138°：从东南偏南开阔院角斜照北墙、旧木门、陶土水缸与青石地面。
+    - bg Strength = 0.14：配合 AgX - Medium High Contrast 与 exposure = -0.35，消除过曝洗白。
     """
     import bpy
 
@@ -36,20 +36,20 @@ def setup_lighting(scene: Any) -> Any:
 
     bg_node = nodes.new(type="ShaderNodeBackground")
     bg_node.location = (120, 0)
-    bg_node.inputs["Strength"].default_value = 0.45
+    bg_node.inputs["Strength"].default_value = 0.14
 
     sky_node = nodes.new(type="ShaderNodeTexSky")
     sky_node.location = (-220, 0)
     sky_node.sky_type = "NISHITA"
     sky_node.sun_disc = True
-    sky_node.sun_size = math.radians(1.2)
-    sky_node.sun_intensity = 1.0
-    sky_node.sun_elevation = math.radians(28.0)
-    sky_node.sun_rotation = math.radians(145.0)
+    sky_node.sun_size = math.radians(1.5)
+    sky_node.sun_intensity = 0.85
+    sky_node.sun_elevation = math.radians(22.0)
+    sky_node.sun_rotation = math.radians(138.0)
     sky_node.altitude = 120.0
-    sky_node.air_density = 1.2
-    sky_node.dust_density = 1.4
-    sky_node.ozone_density = 1.2
+    sky_node.air_density = 1.4
+    sky_node.dust_density = 2.4
+    sky_node.ozone_density = 1.6
 
     links.new(sky_node.outputs["Color"], bg_node.inputs["Color"])
     links.new(bg_node.outputs["Background"], out_node.inputs["Surface"])

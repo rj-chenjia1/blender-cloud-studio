@@ -6,16 +6,25 @@
       "resolution": [1280, 720],
       "samples": 64,
       "use_adaptive_sampling": true,
-      "adaptive_threshold": 0.05
+      "adaptive_threshold": 0.05,
+      "bake_resolution": 1024,
+      "bake_samples": 32
     },
     "final": {
       "resolution": [1920, 1080],
       "samples": 256,
       "use_adaptive_sampling": true,
-      "adaptive_threshold": 0.01
+      "adaptive_threshold": 0.01,
+      "bake_resolution": 2048,
+      "bake_samples": 96
     }
   },
   "active_cameras": ["cam_wide", "cam_detail"],
+  "render_top_inspection": true,
+  "use_pbr_textures": true,
+  "pbr_resolution": "2k",
+  "pack_textures_in_blend": false,
+  "export_web": true,
   "sync_cameras_on_render_only": true,
   "sync_lighting_on_render_only": false
 }
