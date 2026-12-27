@@ -1338,7 +1338,7 @@ def _build_kitchen_appliances_and_props(mats: Dict[str, Any], col: Any, ph_loade
     asm.add_cylinder((0.30, 2.97, 1.012), 0.020, 0.022, 0.022, "metal_dark_frame", segments=14)
     asm.add_rod((0.30, 2.82, 0.94), (0.36, 2.65, 0.98), 0.011, "metal_dark_frame", segments=10)
     if "plastic_thermos" not in ph_loaded:
-        asm.add_cylinder((0.36, 2.68, 0.945), 0.034, 0.034, 0.25, "metal_stainless", segments=18)
+        asm.add_cylinder((0.20, 2.68, 0.945), 0.034, 0.034, 0.25, "metal_stainless", segments=18)
 
     # 3. 转角两台电饭煲 + 后方掀开竖立的深色椭圆内盖 + 叠放白瓷碗
     asm.add_box((0.14, 0.39), (2.00, 2.24), (0.82, 1.00), "metal_dark_frame", bevel=0.020)
@@ -1445,7 +1445,7 @@ def _import_polyhaven_scanned_props(props_col: Any, arch_col: Any) -> set:
         ("cardboard_box_01", props_col, (2.96, 7.39, 0.0), 0.32, -8.0, "PH_Cardboard_Suitcase"),
         ("cardboard_box_01", props_col, (2.97, 8.08, 0.0), 0.34, 14.0, "PH_Cardboard_Window"),
         ("vintage_electric_kettle", arch_col, (0.46, 2.02, 0.82), 0.21, 35.0, "PH_Electric_Kettle"),
-        ("plastic_thermos", arch_col, (0.36, 2.68, 0.82), 0.25, 20.0, "PH_Thermos"),
+        ("plastic_thermos", arch_col, (0.20, 2.68, 0.82), 0.25, 20.0, "PH_Thermos"),
         ("plastic_broom", props_col, (2.96, 3.70, 0.0), 1.05, 15.0, "PH_Broom"),
         ("bleach_bottle", props_col, (2.18, 0.24, 0.0), 0.29, 18.0, "PH_Detergent_Floor"),
         ("all_purpose_cleaner", props_col, (1.88, 0.24, 0.0), 0.26, -12.0, "PH_Vanity_Cleaner"),

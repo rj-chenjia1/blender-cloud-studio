@@ -8,7 +8,7 @@
       "samples": 64,
       "use_adaptive_sampling": true,
       "adaptive_threshold": 0.05,
-      "bake_resolution": 1024,
+      "bake_resolution": 2048,
       "bake_samples": 32
     },
     "final": {

@@ -289,6 +289,20 @@ def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: T
         obj.matrix_world = world_mat
         if obj.data.users > 1:
             obj.data = obj.data.copy()
+        if len(obj.data.uv_layers) > 0:
+            render_uv = next((u for u in obj.data.uv_layers if u.active_render), obj.data.uv_layers[0])
+            old_name = render_uv.name
+            if old_name != "UVMap":
+                existing = obj.data.uv_layers.get("UVMap")
+                if existing is not None and existing is not render_uv:
+                    existing.name = "__UVMap_Old"
+                render_uv.name = "UVMap"
+                for mat in obj.data.materials:
+                    if mat is not None and mat.use_nodes and mat.node_tree is not None:
+                        for node in mat.node_tree.nodes:
+                            if node.type == "UVMAP" and getattr(node, "uv_map", "") == old_name:
+                                node.uv_map = "UVMap"
+            render_uv.active_render = True
         obj.select_set(True)
 
     bpy.context.view_layer.objects.active = objs[0]
@@ -337,11 +351,17 @@ def _create_bake_uv(obj: Any) -> None:
     import bpy
 
     mesh = obj.data
-    while len(mesh.uv_layers) > 0:
-        mesh.uv_layers.remove(mesh.uv_layers[0])
+    orig_uv = mesh.uv_layers.get("UVMap")
+    if orig_uv is None:
+        orig_uv = next((u for u in mesh.uv_layers if u.name != "BakeUV"), None)
+    if "BakeUV" in mesh.uv_layers:
+        mesh.uv_layers.remove(mesh.uv_layers["BakeUV"])
     uv = mesh.uv_layers.new(name="BakeUV")
     mesh.uv_layers.active = uv
-    uv.active_render = True
+    if orig_uv is not None:
+        orig_uv.active_render = True
+    else:
+        uv.active_render = True
 
     bpy.ops.object.select_all(action="DESELECT")
     bpy.context.view_layer.objects.active = obj
@@ -450,6 +470,17 @@ def _apply_unlit_baked_material(obj: Any, jpg_path: Path, mat_name: str) -> None
 
     obj.data.materials.clear()
     obj.data.materials.append(mat)
+
+    mesh = obj.data
+    bake_uv = mesh.uv_layers.get("BakeUV")
+    if bake_uv is not None:
+        for uv_layer in list(mesh.uv_layers):
+            if uv_layer.name != "BakeUV":
+                mesh.uv_layers.remove(uv_layer)
+        bake_uv = mesh.uv_layers.get("BakeUV")
+        if bake_uv is not None:
+            mesh.uv_layers.active = bake_uv
+            bake_uv.active_render = True
 
 
 def _parse_args() -> argparse.Namespace:
