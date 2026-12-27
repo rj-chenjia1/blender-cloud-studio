@@ -1,5 +1,5 @@
 {
-  "project_name": "courtyard",
+  "project_name": "my_bedroom",
   "drive_root": "/content/drive/MyDrive/blender_studio",
   "mode": "preview",
   "presets": {
@@ -20,7 +20,7 @@
       "bake_samples": 96
     }
   },
-  "active_cameras": ["cam_wide", "cam_detail"],
+  "active_cameras": ["cam_wide", "cam_detail", "cam_kitchen", "cam_corner"],
   "render_top_inspection": true,
   "use_pbr_textures": true,
   "pbr_resolution": "2k",

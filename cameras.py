@@ -1,4 +1,7 @@
-"""多机位配置模块（v2.1）：微调全景构图，更好展现前景汀步、落叶、水缸翠竹与花窗层次。"""
+"""多机位配置模块（my_bedroom）：覆盖卧室全景、书桌床头特写、厨房玄关视角、窗边回望全景与俯视总览。
+
+所有机位同时驱动 render_views.py 静态出图与 export_web.py 单文件 WebGL 漫游 HUD 快捷切换按钮。
+"""
 
 from __future__ import annotations
 
@@ -9,46 +12,58 @@ from modules.scene_utils import clear_collection, get_or_create_collection
 CAMERA_SPECS: List[Dict[str, Any]] = [
     {
         "name": "cam_wide",
-        "label": "全景视角",
-        "location": (3.90, -2.90, 1.38),
-        "target": (-0.35, 1.75, 1.02),
-        "lens": 28.0,
+        "label": "卧室全景",
+        "location": (2.35, 3.85, 1.48),
+        "target": (0.95, 6.75, 1.02),
+        "lens": 24.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
+        "clip_start": 0.08,
         "clip_end": 100.0,
         "use_dof": False,
         "aperture_fstop": 5.6,
     },
     {
         "name": "cam_detail",
-        "label": "门角特写",
-        "location": (-0.55, 0.55, 1.05),
-        "target": (0.95, 2.70, 0.92),
-        "lens": 45.0,
+        "label": "书桌床头特写",
+        "location": (1.95, 4.72, 1.28),
+        "target": (0.34, 5.22, 0.84),
+        "lens": 35.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
+        "clip_start": 0.08,
         "clip_end": 100.0,
         "use_dof": True,
-        "aperture_fstop": 4.0,
+        "aperture_fstop": 4.5,
     },
     {
-        "name": "cam_jar",
-        "label": "水缸竹影",
-        "location": (0.65, -0.45, 1.10),
-        "target": (-1.55, 2.20, 0.72),
-        "lens": 42.0,
+        "name": "cam_kitchen",
+        "label": "厨房玄关视角",
+        "location": (1.82, 4.75, 1.48),
+        "target": (1.28, 1.55, 1.06),
+        "lens": 24.0,
         "sensor_width": 36.0,
-        "clip_start": 0.1,
+        "clip_start": 0.08,
         "clip_end": 100.0,
         "use_dof": False,
-        "aperture_fstop": 4.5,
+        "aperture_fstop": 5.6,
+    },
+    {
+        "name": "cam_corner",
+        "label": "窗边回望全景",
+        "location": (2.22, 7.95, 1.50),
+        "target": (1.12, 4.45, 0.94),
+        "lens": 24.0,
+        "sensor_width": 36.0,
+        "clip_start": 0.08,
+        "clip_end": 100.0,
+        "use_dof": False,
+        "aperture_fstop": 5.6,
     },
     {
         "name": "cam_top",
         "label": "俯视总览",
-        "location": (0.35, 0.25, 9.20),
-        "target": (0.35, 0.26, 0.0),
-        "lens": 35.0,
+        "location": (1.60, 4.20, 11.20),
+        "target": (1.60, 4.21, 0.0),
+        "lens": 32.0,
         "sensor_width": 36.0,
         "clip_start": 0.1,
         "clip_end": 100.0,
@@ -84,7 +99,7 @@ def setup_cameras(scene: Any, config: Optional[Dict[str, Any]] = None) -> Dict[s
         if spec.get("use_dof", False):
             cam_data.dof.use_dof = True
             cam_data.dof.focus_object = target_obj
-            cam_data.dof.aperture_fstop = float(spec.get("aperture_fstop", 4.0))
+            cam_data.dof.aperture_fstop = float(spec.get("aperture_fstop", 4.5))
         else:
             cam_data.dof.use_dof = False
 
