@@ -690,12 +690,52 @@ def _train_gsplat(
     }
 
 
-def _export_standalone_html(ply_path: Path, html_path: Path, logger: _TeeLogger) -> bool:
+def _export_standalone_html(
+    ply_path: Path,
+    html_path: Path,
+    logger: _TeeLogger,
+    views: Optional[List[Dict[str, Any]]] = None,
+) -> bool:
     """使用 PlayCanvas @playcanvas/splat-transform 生成单文件可离线打开的网页漫游器。"""
+    import numpy as np
+
     npx_bin = shutil.which("npx")
     if not npx_bin:
         logger.log("⚠️ 系统未检测到 npx/node，跳过自动生成 viewer_3dgs.html（可直接将 scene.compressed.ply 拖入 https://superspl.at/editor 查看）。")
         return False
+
+    settings_path: Optional[Path] = None
+    if views:
+        best_c: Optional[Any] = None
+        best_fwd: Optional[Any] = None
+        best_dist = float("inf")
+        for v in views:
+            vm = np.asarray(v["viewmat"], dtype=np.float64)
+            R = vm[:3, :3]
+            t = vm[:3, 3]
+            c = -R.T @ t
+            dist = float(np.linalg.norm(c))
+            if dist < best_dist:
+                best_dist = dist
+                best_c = c
+                best_fwd = R[2, :]
+        if best_c is not None and best_fwd is not None:
+            tgt = best_c + 1.5 * best_fwd
+            # Transform.PLY: (x, y, z) -> (-x, -y, z)
+            pos_pc = [-float(best_c[0]), -float(best_c[1]), float(best_c[2])]
+            tgt_pc = [-float(tgt[0]), -float(tgt[1]), float(tgt[2])]
+            settings = {
+                "version": 2,
+                "background": {"color": [0.06, 0.06, 0.07]},
+                "cameras": [{"initial": {"position": pos_pc, "target": tgt_pc, "fov": 60}}],
+                "startMode": "default",
+            }
+            settings_path = html_path.parent / "_viewer_settings.json"
+            settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            logger.log(
+                f"已生成室内初始相机配置: pos={[round(x, 2) for x in pos_pc]}, "
+                f"target={[round(x, 2) for x in tgt_pc]}, fov=60"
+            )
 
     logger.log("正在通过 @playcanvas/splat-transform 打包单文件网页漫游 viewer_3dgs.html...")
     t0 = time.time()
@@ -703,11 +743,19 @@ def _export_standalone_html(ply_path: Path, html_path: Path, logger: _TeeLogger)
         npx_bin, "--yes", "@playcanvas/splat-transform",
         "-w",
         "-g", "cpu",
+    ]
+    if settings_path is not None:
+        cmd.extend(["--viewer-settings", str(settings_path)])
+    cmd.extend([
         str(ply_path),
         "-H", "0",
         str(html_path),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    ])
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        if settings_path is not None and settings_path.is_file():
+            settings_path.unlink(missing_ok=True)
     if res.returncode == 0 and html_path.is_file():
         logger.log(
             f"单文件网页漫游生成成功 ({time.time() - t0:.1f}s): "
@@ -768,7 +816,12 @@ def main() -> int:
 
         _write_text_durable(status_file, f"RUNNING | {_now_iso()} | step=export_html\n")
         html_path = out_dir / "viewer_3dgs.html"
-        html_ok = _export_standalone_html(stats["ply_path"], html_path, logger)
+        html_ok = _export_standalone_html(
+            stats["ply_path"],
+            html_path,
+            logger,
+            views=dataset["views"],
+        )
 
         summary = {
             "project": project_name,
