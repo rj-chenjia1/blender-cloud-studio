@@ -399,6 +399,134 @@ class _MeshAssembler:
 
         self._assign_new_faces(before_faces, mat_key)
 
+    def add_uv_card(
+        self,
+        center: Tuple[float, float, float],
+        width: float,
+        height: float,
+        mat_key: str,
+        rot_xyz_deg: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        curve_depth: float = 0.0,
+        segs: int = 6,
+    ) -> None:
+        """在 +X 朝向创建 [0,1]x[0,1] UV 映射曲面卡片（用于二次元立牌与 2.5D 手办抠图）。"""
+        import mathutils
+
+        uv_layer = self.bm.loops.layers.uv.verify()
+        before_faces = set(self.bm.faces)
+        rot_m = mathutils.Euler(tuple(math.radians(a) for a in rot_xyz_deg), "XYZ").to_matrix()
+        offset = mathutils.Vector(center)
+
+        cols: List[Tuple[Any, Any, float]] = []
+        for i in range(segs + 1):
+            u = i / segs
+            ly = (u - 0.5) * width
+            lx = curve_depth * math.sin(u * math.pi)
+            p_bot = rot_m @ mathutils.Vector((lx, ly, -height * 0.5)) + offset
+            p_top = rot_m @ mathutils.Vector((lx, ly, height * 0.5)) + offset
+            cols.append((self.bm.verts.new(p_bot), self.bm.verts.new(p_top), u))
+
+        for i in range(segs):
+            vb0, vt0, u0 = cols[i]
+            vb1, vt1, u1 = cols[i + 1]
+            f = self.bm.faces.new((vb0, vb1, vt1, vt0))
+            uvs = ((u0, 0.0), (u1, 0.0), (u1, 1.0), (u0, 1.0))
+            for loop, uv in zip(f.loops, uvs):
+                loop[uv_layer].uv = uv
+
+        self._assign_new_faces(before_faces, mat_key)
+
+    def add_uv_cylinder_label(
+        self,
+        center: Tuple[float, float, float],
+        radius: float,
+        height: float,
+        mat_key: str,
+        facing_yaw_deg: float = 0.0,
+        segments: int = 24,
+    ) -> None:
+        """创建柱面 [0,1]x[0,1] UV 标签套筒（u=0.5 精确朝向 facing_yaw_deg，0° 为 +X）。"""
+        uv_layer = self.bm.loops.layers.uv.verify()
+        before_faces = set(self.bm.faces)
+        cx, cy, cz = center
+        z0 = cz - height * 0.5
+        z1 = cz + height * 0.5
+        yaw0 = math.radians(facing_yaw_deg) - math.pi
+
+        rings_b: List[Any] = []
+        rings_t: List[Any] = []
+        for i in range(segments + 1):
+            u = i / segments
+            ang = yaw0 + u * 2.0 * math.pi
+            px = cx + radius * math.cos(ang)
+            py = cy + radius * math.sin(ang)
+            rings_b.append(self.bm.verts.new((px, py, z0)))
+            rings_t.append(self.bm.verts.new((px, py, z1)))
+
+        for i in range(segments):
+            u0 = i / segments
+            u1 = (i + 1) / segments
+            f = self.bm.faces.new((rings_b[i], rings_b[i + 1], rings_t[i + 1], rings_t[i]))
+            for loop, uv in zip(f.loops, ((u0, 0.0), (u1, 0.0), (u1, 1.0), (u0, 1.0))):
+                loop[uv_layer].uv = uv
+
+        self._assign_new_faces(before_faces, mat_key)
+
+    def add_uv_box_front(
+        self,
+        x_range: Tuple[float, float],
+        y_range: Tuple[float, float],
+        z_range: Tuple[float, float],
+        mat_key: str,
+        face_dir: str = "+X",
+        rot_xyz_deg: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> None:
+        """创建指定朝向面带精确 [0,1]x[0,1] UV 的平面贴图薄片（用于键盘/沃柑箱/诺梵松露/草莓奶箱）。"""
+        import mathutils
+
+        uv_layer = self.bm.loops.layers.uv.verify()
+        before_faces = set(self.bm.faces)
+        x0, x1 = x_range
+        y0, y1 = y_range
+        z0, z1 = z_range
+        cx, cy, cz = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
+
+        if face_dir == "+X":
+            corners = [(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)]
+        elif face_dir == "-X":
+            corners = [(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)]
+        elif face_dir == "+Y":
+            corners = [(x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)]
+        elif face_dir == "-Y":
+            corners = [(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)]
+        elif face_dir == "+Z":
+            # 笔记本键盘顶面：从 +X 看向 -X 时，Y 增方向为右 (u:0->1)，X 减方向为上 (v:0->1)
+            corners = [(x1, y0, z1), (x1, y1, z1), (x0, y1, z1), (x0, y0, z1)]
+        else:
+            corners = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)]
+
+        rot_m = mathutils.Euler(tuple(math.radians(a) for a in rot_xyz_deg), "XYZ").to_matrix()
+        offset = mathutils.Vector((cx, cy, cz))
+        verts = [self.bm.verts.new(rot_m @ (mathutils.Vector(c) - offset) + offset) for c in corners]
+        f = self.bm.faces.new(verts)
+        for loop, uv in zip(f.loops, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))):
+            loop[uv_layer].uv = uv
+
+        self._assign_new_faces(before_faces, mat_key)
+
+    def add_cable_polyline(
+        self,
+        points: List[Tuple[float, float, float]],
+        radius: float,
+        mat_key: str,
+        segments: int = 6,
+    ) -> None:
+        """沿 3D 折线平滑串联细线缆（用于鼠标红黑线、充电线与垂落红 USB 线）。"""
+        for i in range(len(points) - 1):
+            self.add_rod(points[i], points[i + 1], radius, mat_key, segments=segments)
+            if i > 0:
+                self.add_ellipsoid(points[i], (radius * 1.05, radius * 1.05, radius * 1.05), mat_key, subdivisions=1)
+
     def finalize(self, collection: Any, smooth: bool = True) -> Any:
         import bmesh
         import bpy
@@ -501,13 +629,13 @@ def _bake_cloth_physics_onto_bed(
         s.mass = 0.42
         s.tension_stiffness = 10.0
         s.compression_stiffness = 10.0
-        s.bending_stiffness = 0.25
-        s.air_damping = 2.0
+        s.bending_stiffness = 0.80
+        s.air_damping = 2.4
         cs = cm.collision_settings
         cs.use_collision = True
-        cs.distance_min = 0.010
+        cs.distance_min = 0.012
         cs.use_self_collision = True
-        cs.self_distance_min = 0.008
+        cs.self_distance_min = 0.010
         cloth_mods.append((c_obj, cm))
 
     for f in range(1, frames + 1):
@@ -557,7 +685,7 @@ def _bake_cloth_physics_onto_bed(
 
 
 def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
-    """v3 写实双人床：光滑拱形床头 + 36×16 拉扣荷叶边靠垫 + 真实 Blender CLOTH 物理重力垂坠被褥。"""
+    """v4 写实双人床：无穿模床垫+锯齿滚边、单只揉皱大枕头与 3 层高蓬松度 Cloth 堆叠被褥。"""
     asm = _MeshAssembler("Prop_Double_Bed", mats)
 
     # 1. 白色欧式实木床架（X ∈ [0.025, 2.08], Y ∈ [5.72, 7.26]）
@@ -575,23 +703,24 @@ def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
     asm.add_box((2.01, 2.07), (5.77, 7.21), (0.18, 0.34), "cabinet_cream_white", bevel=0.004)
     asm.add_box((0.08, 2.01), (5.77, 7.21), (0.24, 0.30), "cabinet_cream_white")
 
-    # 2. 床垫与纯棉雾霾蓝床单（Poly Haven 2K cotton_jersey PBR）
-    asm.add_box((0.085, 2.035), (5.765, 7.215), (0.30, 0.47), "duvet_cream_white", bevel=0.015)
+    # 2. 压低内芯防露底（z=0.435），加高对比黑/白锯齿滚边床垫边条
+    asm.add_box((0.085, 2.035), (5.765, 7.215), (0.30, 0.435), "duvet_cream_white", bevel=0.015)
+    asm.add_box((0.08, 2.04), (5.755, 7.225), (0.335, 0.378), "mattress_piping_trim", bevel=0.004)
     asm.add_sculpted_cloth_sheet(
         (0.08, 2.06),
         (5.73, 7.24),
         z_base=0.455,
         thickness=0.044,
         mat_key="bedsheet_slate_blue",
-        nx=26,
-        ny=22,
-        fold_amp=0.010,
+        nx=28,
+        ny=24,
+        fold_amp=0.011,
         ridge_count=4.0,
         phase=0.3,
     )
-    asm.add_box((0.08, 2.055), (5.72, 5.765), (0.31, 0.475), "bedsheet_slate_blue", bevel=0.010)
-    asm.add_box((0.08, 2.055), (7.215, 7.255), (0.31, 0.475), "bedsheet_slate_blue", bevel=0.010)
-    asm.add_box((2.03, 2.075), (5.73, 7.25), (0.30, 0.475), "bedsheet_slate_blue", bevel=0.012)
+    asm.add_box((0.08, 2.055), (5.72, 5.765), (0.378, 0.475), "bedsheet_slate_blue", bevel=0.010)
+    asm.add_box((0.08, 2.055), (7.215, 7.255), (0.378, 0.475), "bedsheet_slate_blue", bevel=0.010)
+    asm.add_box((2.03, 2.075), (5.73, 7.25), (0.378, 0.475), "bedsheet_slate_blue", bevel=0.012)
 
     # 3. 高细分米黄拉扣软包靠垫 + 连续波浪荷叶边
     asm.add_tufted_backrest(
@@ -605,66 +734,70 @@ def _build_double_bed(mats: Dict[str, Any], col: Any) -> None:
         nz=16,
     )
 
-    # 4. 两个柔和捏边深灰蓝睡枕
+    # 4. 单只揉皱大深灰蓝睡枕（还原 IMG20261227133644）
     asm.add_sculpted_cloth_sheet(
-        (0.24, 0.64),
-        (5.84, 6.46),
+        (0.24, 0.68),
+        (5.84, 6.56),
         z_base=0.495,
-        thickness=0.145,
+        thickness=0.155,
         mat_key="pillow_charcoal_grey",
-        nx=18,
-        ny=14,
-        fold_amp=0.014,
+        nx=22,
+        ny=18,
+        fold_amp=0.024,
         phase=0.5,
         pinched_pillow=True,
-        skew_angle=4.0,
-    )
-    asm.add_sculpted_cloth_sheet(
-        (0.25, 0.63),
-        (6.50, 7.12),
-        z_base=0.495,
-        thickness=0.135,
-        mat_key="pillow_charcoal_grey",
-        nx=18,
-        ny=14,
-        fold_amp=0.014,
-        phase=2.1,
-        pinched_pillow=True,
-        skew_angle=-5.0,
+        skew_angle=6.0,
     )
 
     bed_obj = asm.finalize(col, smooth=True)
 
-    # 5. 使用真实 Blender CLOTH 物理模拟生成自然重力垂坠的浅蓝绒毯与奶白大豆被
+    # 5. 三层高蓬松度真实 Blender CLOTH 物理揉皱被堆（深灰绒毯 + 浅蓝绒毯 + 奶白蓬松大豆被）
     try:
+        grey_obj = _create_subdivided_cloth_sheet(
+            "Bed_Grey_Velvet_Sim",
+            x_range=(0.76, 1.62),
+            y_range=(6.02, 7.08),
+            z_start=0.58,
+            mat=mats["blanket_grey_velvet"],
+            col=col,
+            nx=34,
+            ny=28,
+            wave_amp=0.11,
+            phase=0.4,
+            tilt_deg=-6.0,
+        )
         blanket_obj = _create_subdivided_cloth_sheet(
             "Bed_Fleece_Blanket_Sim",
-            x_range=(0.68, 1.56),
-            y_range=(6.06, 7.12),
-            z_start=0.55,
+            x_range=(0.90, 1.56),
+            y_range=(6.12, 7.04),
+            z_start=0.66,
             mat=mats["blanket_sky_fleece"],
             col=col,
             nx=34,
             ny=28,
-            wave_amp=0.055,
-            phase=0.8,
-            tilt_deg=-7.0,
+            wave_amp=0.095,
+            phase=1.3,
+            tilt_deg=5.0,
         )
         duvet_obj = _create_subdivided_cloth_sheet(
             "Bed_Soybean_Duvet_Sim",
-            x_range=(1.16, 2.02),
-            y_range=(5.96, 7.16),
-            z_start=0.63,
+            x_range=(1.26, 2.04),
+            y_range=(5.94, 7.16),
+            z_start=0.64,
             mat=mats["duvet_cream_white"],
             col=col,
             nx=36,
             ny=30,
-            wave_amp=0.062,
-            phase=2.1,
-            tilt_deg=8.0,
+            wave_amp=0.105,
+            phase=2.2,
+            tilt_deg=9.0,
         )
-        _bake_cloth_physics_onto_bed(bed_obj, [(blanket_obj, 0.014), (duvet_obj, 0.022)], frames=24)
-        print("[props] 已完成床品 Blender CLOTH 物理重力垂坠模拟与烘焙")
+        _bake_cloth_physics_onto_bed(
+            bed_obj,
+            [(grey_obj, 0.026), (blanket_obj, 0.024), (duvet_obj, 0.042)],
+            frames=28,
+        )
+        print("[props] 已完成 3 层高蓬松度床品 Blender CLOTH 物理重力垂坠模拟与烘焙")
     except Exception as exc:
         print(f"[props] 警告: CLOTH 物理模拟回退程序化曲面: {exc}")
 
@@ -686,8 +819,18 @@ def _build_bedside_nightstand(mats: Dict[str, Any], col: Any) -> None:
     asm.finalize(col, smooth=False)
 
 
+def _has_external_figure_asset() -> bool:
+    try:
+        cfg = load_config()
+        paths = get_drive_paths(cfg)
+        assets = list_project_assets(paths["project_assets"])
+        return any("figure" in p.stem.lower() for p in (assets.get("models") or []))
+    except Exception:
+        return False
+
+
 def _build_computer_desk_setup(mats: Dict[str, Any], col: Any) -> None:
-    """v2 精修电脑桌区：精致联想笔记本、超薄 5 刀片天线 WiFi 7+ 路由器、卡比鼠标垫与细腻二次元手办/立牌。"""
+    """v4 精修电脑桌区：实拍键盘贴图、2.5D 手办/立牌抠图、透明东鹏特饮/花生罐包装、线缆与日常杂物。"""
     asm = _MeshAssembler("Prop_Computer_Desk_Setup", mats)
 
     # 1. 黑色碳钢 Z 字型桌腿支架
@@ -701,62 +844,100 @@ def _build_computer_desk_setup(mats: Dict[str, Any], col: Any) -> None:
     # 2. 冷灰大理石纹桌面
     asm.add_box((0.02, 0.62), (4.46, 5.66), (0.71, 0.74), "desk_marble_grey", bevel=0.004)
 
-    # 3. 桌下右侧米色四层收纳抽屉柜
+    # 3. 桌下右侧米色四层收纳抽屉柜 + 垂落红 USB 线（IMG20261227133644）
     asm.add_box((0.14, 0.54), (5.26, 5.60), (0.00, 0.68), "metal_dark_frame")
     for d_idx in range(4):
         z0 = 0.02 + d_idx * 0.162
         asm.add_box((0.15, 0.55), (5.275, 5.585), (z0, z0 + 0.145), "plastic_beige", bevel=0.004)
         asm.add_box((0.55, 0.562), (5.38, 5.48), (z0 + 0.06, z0 + 0.078), "metal_dark_frame")
+    asm.add_cable_polyline(
+        [
+            (0.555, 5.56, 0.745),
+            (0.60, 5.59, 0.70),
+            (0.585, 5.62, 0.52),
+            (0.575, 5.64, 0.31),
+            (0.61, 5.68, 0.14),
+            (0.70, 5.72, 0.012),
+            (0.84, 5.70, 0.008),
+        ],
+        radius=0.0032,
+        mat_key="cable_red",
+    )
 
-    # 4. 散热底座 + 精致深灰铝合金联想笔记本电脑
+    # 4. 散热底座 + 深灰铝合金联想笔记本电脑 + 实拍 UV 键盘掌托贴图
     asm.add_box((0.17, 0.45), (4.86, 5.24), (0.74, 0.764), "metal_dark_frame", bevel=0.005, rot_xyz_deg=(0.0, 4.5, 0.0))
     asm.add_box((0.195, 0.435), (4.88, 5.22), (0.764, 0.778), "laptop_dark_aluminum", bevel=0.002, rot_xyz_deg=(0.0, 4.5, 0.0))
-    # 键盘凹槽 + 触控板微槽 + 屏幕转轴
-    asm.add_box((0.23, 0.335), (4.905, 5.195), (0.777, 0.781), "metal_dark_frame", rot_xyz_deg=(0.0, 4.5, 0.0))
-    asm.add_box((0.355, 0.422), (4.99, 5.11), (0.777, 0.780), "metal_dark_frame", rot_xyz_deg=(0.0, 4.5, 0.0))
+    asm.add_uv_box_front((0.20, 0.430), (4.885, 5.215), (0.778, 0.781), "laptop_keyboard_deck", face_dir="+Z", rot_xyz_deg=(0.0, 4.5, 0.0))
     asm.add_cylinder((0.198, 5.05, 0.782), 0.007, 0.007, 0.28, "metal_dark_frame", rot_xyz_deg=(90.0, 0.0, 0.0), segments=12)
-    # 纤薄屏幕背盖与横向暗黑 IDE 发光屏幕
     asm.add_box((0.162, 0.170), (4.88, 5.22), (0.782, 1.005), "laptop_dark_aluminum", bevel=0.0015, rot_xyz_deg=(0.0, -14.0, 0.0))
     asm.add_box((0.170, 0.173), (4.888, 5.212), (0.792, 0.996), "laptop_screen_glow", rot_xyz_deg=(0.0, -14.0, 0.0))
 
-    # 5. 超薄现代立式 WiFi 7+ 五刀片天线路由器 + 扁平插排（严格还原 IMG20261227133633 比例）
+    # 5. WiFi 7+ 五刀片天线路由器 + 粉色毛绒擦拭巾 + 插排与充电线
     asm.add_box((0.055, 0.095), (5.30, 5.56), (0.74, 0.855), "plastic_white_appliance", bevel=0.004, rot_xyz_deg=(0.0, -6.0, 0.0))
     for a_idx in range(5):
         ay = 5.325 + a_idx * 0.052
         asm.add_box((0.062, 0.070), (ay - 0.013, ay + 0.013), (0.85, 1.005), "plastic_white_appliance", bevel=0.0015, rot_xyz_deg=(0.0, -6.0, 0.0))
-    # 白色插排与黑色电源插头
+    # 粉色蓬松毛绒布团（垫在路由器与插排之间，还原 IMG20261227133633）
+    asm.add_sculpted_cloth_sheet(
+        (0.095, 0.175),
+        (5.26, 5.44),
+        z_base=0.742,
+        thickness=0.044,
+        mat_key="figure_pink_pastel",
+        nx=10,
+        ny=10,
+        fold_amp=0.016,
+        ridge_count=3.2,
+        phase=0.6,
+    )
     asm.add_box((0.15, 0.225), (5.34, 5.62), (0.74, 0.766), "plastic_white_appliance", bevel=0.003)
     asm.add_box((0.17, 0.205), (5.37, 5.42), (0.766, 0.805), "metal_dark_frame", bevel=0.003)
+    # 黑色电源充电线（从插排弧形连向笔记本右侧）
+    asm.add_cable_polyline(
+        [
+            (0.185, 5.39, 0.790),
+            (0.165, 5.34, 0.82),
+            (0.215, 5.30, 0.752),
+            (0.275, 5.26, 0.748),
+            (0.265, 5.215, 0.772),
+        ],
+        radius=0.0028,
+        mat_key="metal_dark_frame",
+    )
 
-    # 6. 卡比鼠标垫 + 流线游戏鼠标 + 透明棉签盒 + 绿色小瓶
+    # 6. 卡比鼠标垫 + 精修滚轮游戏鼠标 + 红黑鼠标盘绕线 + 透明棉签盒（可见棉签棒）+ 绿色小瓶
     asm.add_box((0.33, 0.57), (5.28, 5.56), (0.74, 0.744), "mousepad_kirby", bevel=0.001)
-    asm.add_ellipsoid((0.46, 5.42, 0.758), (0.052, 0.030, 0.017), "metal_dark_frame", subdivisions=2)
-    asm.add_box((0.25, 0.32), (5.48, 5.57), (0.74, 0.805), "plastic_beige", bevel=0.004)
+    asm.add_ellipsoid((0.46, 5.465, 0.759), (0.056, 0.032, 0.018), "metal_dark_frame", subdivisions=3)
+    asm.add_cylinder((0.43, 5.465, 0.774), 0.006, 0.006, 0.008, "cable_red", rot_xyz_deg=(90.0, 0.0, 0.0), segments=10)
+    asm.add_cable_polyline(
+        [
+            (0.405, 5.465, 0.752),
+            (0.355, 5.44, 0.745),
+            (0.305, 5.38, 0.745),
+            (0.275, 5.32, 0.746),
+            (0.305, 5.27, 0.748),
+            (0.275, 5.225, 0.768),
+        ],
+        radius=0.0024,
+        mat_key="cable_red",
+    )
+    # 透明亚克力棉签盒 + 内部成束棉签 + 绿色顶盖贴纸
+    asm.add_box((0.25, 0.32), (5.48, 5.57), (0.74, 0.805), "cotton_box_clear", bevel=0.003)
+    for sw_i in range(7):
+        sy = 5.495 + sw_i * 0.010
+        asm.add_cylinder((0.285, sy, 0.772), 0.0025, 0.0025, 0.055, "plastic_beige", rot_xyz_deg=(0.0, 90.0, 8.0 * (sw_i % 3 - 1)), segments=6)
+    asm.add_box((0.252, 0.318), (5.49, 5.56), (0.802, 0.808), "bottle_green_pack", bevel=0.001)
     asm.add_cylinder((0.28, 5.61, 0.785), 0.020, 0.020, 0.09, "plastic_white_appliance", segments=14)
 
-    # 7. 左侧二次元粉色兔耳卫衣手办 + 透明亚克力立牌 + 绿白药盒上卡比小摆件 + 东鹏特饮 + 鱼皮花生罐
-    fx, fy = 0.16, 4.74
-    asm.add_cylinder((fx, fy, 0.745), 0.044, 0.044, 0.010, "plastic_white_appliance", segments=22)
-    # 纤细错落双腿
-    asm.add_cylinder((fx - 0.004, fy - 0.013, 0.805), 0.009, 0.013, 0.11, "figure_skin_ivory", rot_xyz_deg=(4.0, 0.0, 0.0), segments=14)
-    asm.add_cylinder((fx + 0.006, fy + 0.015, 0.805), 0.009, 0.013, 0.11, "figure_skin_ivory", rot_xyz_deg=(-12.0, 8.0, 0.0), segments=14)
-    # 白色短款卫衣躯干 + 粉色下摆与高举双袖
-    asm.add_cylinder((fx, fy, 0.880), 0.026, 0.018, 0.068, "plastic_white_appliance", segments=16)
-    asm.add_cylinder((fx, fy, 0.850), 0.027, 0.027, 0.012, "anime_accent_magenta", segments=16)
-    asm.add_cylinder((fx + 0.004, fy - 0.028, 0.905), 0.009, 0.012, 0.056, "figure_pink_pastel", rot_xyz_deg=(38.0, 0.0, 0.0), segments=12)
-    asm.add_cylinder((fx + 0.004, fy + 0.028, 0.905), 0.009, 0.012, 0.056, "figure_pink_pastel", rot_xyz_deg=(-38.0, 0.0, 0.0), segments=12)
-    # 精致头部、白兔耳帽与垂落双马尾
-    asm.add_ellipsoid((fx + 0.003, fy, 0.942), (0.021, 0.022, 0.023), "figure_skin_ivory", subdivisions=2)
-    asm.add_ellipsoid((fx, fy, 0.954), (0.023, 0.024, 0.018), "plastic_white_appliance", subdivisions=2)
-    asm.add_ellipsoid((fx, fy - 0.012, 0.978), (0.006, 0.007, 0.016), "plastic_white_appliance", rot_xyz_deg=(12.0, 0.0, 0.0), subdivisions=2)
-    asm.add_ellipsoid((fx, fy + 0.012, 0.978), (0.006, 0.007, 0.016), "plastic_white_appliance", rot_xyz_deg=(-12.0, 0.0, 0.0), subdivisions=2)
-    # 左右粉色双马尾发束
-    asm.add_cylinder((fx - 0.010, fy - 0.032, 0.918), 0.006, 0.014, 0.075, "figure_pink_pastel", rot_xyz_deg=(18.0, -8.0, 0.0), segments=12)
-    asm.add_cylinder((fx - 0.010, fy + 0.032, 0.918), 0.006, 0.014, 0.075, "figure_pink_pastel", rot_xyz_deg=(-18.0, -8.0, 0.0), segments=12)
+    # 7. 左侧 2.5D 实拍抠图兔耳手办（有外部 figure*.glb 时自动让位）+ 透明亚克力二次元立牌
+    if not _has_external_figure_asset():
+        fx, fy = 0.16, 4.74
+        asm.add_cylinder((fx, fy, 0.745), 0.044, 0.044, 0.010, "plastic_white_appliance", segments=24)
+        asm.add_uv_card((fx, fy, 0.870), width=0.15, height=0.24, mat_key="figure_bunny_cutout", rot_xyz_deg=(0.0, 0.0, 6.0), curve_depth=0.022, segs=8)
 
-    # 左侧粉色亚克力二次元立牌（IMG20261227133637）
+    # 粉色亚克力二次元立牌（真实抠图）
     asm.add_box((0.28, 0.34), (4.56, 4.62), (0.74, 0.748), "figure_pink_pastel", bevel=0.001)
-    asm.add_box((0.305, 0.312), (4.565, 4.615), (0.748, 0.875), "figure_pink_pastel", bevel=0.001, rot_xyz_deg=(0.0, 0.0, 20.0))
+    asm.add_uv_card((0.310, 4.59, 0.820), width=0.095, height=0.145, mat_key="standee_anime_cutout", rot_xyz_deg=(0.0, 0.0, 20.0), curve_depth=0.0, segs=2)
 
     # 叠放绿白药盒 + 坐姿卡比小摆件（带红色小脚）
     asm.add_box((0.28, 0.42), (4.70, 4.82), (0.74, 0.766), "plastic_white_appliance", bevel=0.002)
@@ -765,19 +946,21 @@ def _build_computer_desk_setup(mats: Dict[str, Any], col: Any) -> None:
     asm.add_ellipsoid((0.37, 4.745, 0.802), (0.011, 0.008, 0.007), "anime_accent_magenta", subdivisions=2)
     asm.add_ellipsoid((0.37, 4.775, 0.802), (0.011, 0.008, 0.007), "anime_accent_magenta", subdivisions=2)
 
-    # 东鹏特饮琥珀瓶（收颈瓶身 + 红色腰封 + 白盖）与鱼皮花生罐
-    asm.add_cylinder((0.40, 4.58, 0.795), 0.032, 0.031, 0.11, "bottle_amber", segments=18)
-    asm.add_cylinder((0.40, 4.58, 0.785), 0.0325, 0.0325, 0.055, "carton_red", segments=18)
-    asm.add_cylinder((0.40, 4.58, 0.870), 0.031, 0.016, 0.042, "bottle_amber", segments=18)
+    # 东鹏特饮（真实透明琥珀 PET 瓶身 + 柱面实拍中文标签）与鱼皮花生罐（实拍包装 + 金盖）
+    asm.add_cylinder((0.40, 4.58, 0.795), 0.032, 0.031, 0.11, "bottle_amber", segments=20)
+    asm.add_uv_cylinder_label((0.40, 4.58, 0.792), 0.0328, 0.072, "bottle_dongpeng_label", facing_yaw_deg=12.0, segments=24)
+    asm.add_cylinder((0.40, 4.58, 0.870), 0.031, 0.016, 0.042, "bottle_amber", segments=20)
     asm.add_cylinder((0.40, 4.58, 0.900), 0.0165, 0.0165, 0.020, "plastic_white_appliance", segments=16)
-    asm.add_cylinder((0.47, 4.50, 0.792), 0.044, 0.044, 0.104, "cardboard_kraft", segments=20)
-    asm.add_cylinder((0.47, 4.50, 0.850), 0.045, 0.045, 0.014, "metal_gold_trim", segments=20)
+
+    asm.add_cylinder((0.47, 4.50, 0.792), 0.044, 0.044, 0.104, "bottle_amber", segments=22)
+    asm.add_uv_cylinder_label((0.47, 4.50, 0.792), 0.0448, 0.096, "jar_peanuts_label", facing_yaw_deg=10.0, segments=24)
+    asm.add_cylinder((0.47, 4.50, 0.850), 0.045, 0.045, 0.014, "metal_gold_trim", segments=22)
 
     asm.finalize(col, smooth=True)
 
 
 def _build_desk_stool_and_bin(mats: Dict[str, Any], col: Any) -> None:
-    """电脑桌前蓝色塑料高凳 + 米色圆筒垃圾桶。"""
+    """电脑桌前蓝色塑料高凳 + 套粉红半透明褶皱塑料袋的米色垃圾桶。"""
     asm = _MeshAssembler("Prop_Desk_Stool_And_Bin", mats)
     sx, sy = 0.89, 5.01
     asm.add_box((sx - 0.135, sx + 0.135), (sy - 0.135, sy + 0.135), (0.415, 0.45), "plastic_blue", bevel=0.014)
@@ -790,17 +973,31 @@ def _build_desk_stool_and_bin(mats: Dict[str, Any], col: Any) -> None:
             bevel=0.004,
             rot_xyz_deg=(dy * 40.0, -dx * 40.0, 0.0),
         )
-    asm.add_cylinder((0.68, 5.28, 0.145), 0.102, 0.128, 0.29, "plastic_beige", segments=22)
+    bx, by = 0.68, 5.28
+    asm.add_cylinder((bx, by, 0.145), 0.102, 0.128, 0.29, "plastic_beige", segments=24)
+    # 翻折套在桶口的粉红半透明皱褶塑料袋衬里
+    asm.add_cylinder((bx, by, 0.275), 0.131, 0.136, 0.068, "trashbag_pink_translucent", segments=24)
+    for f_i in range(8):
+        ang = 2.0 * math.pi * (f_i / 8.0)
+        asm.add_ellipsoid(
+            (bx + 0.134 * math.cos(ang), by + 0.134 * math.sin(ang), 0.258 + 0.012 * math.sin(f_i * 2.1)),
+            (0.022, 0.016, 0.036),
+            "trashbag_pink_translucent",
+            rot_xyz_deg=(12.0, -10.0, math.degrees(ang)),
+            subdivisions=2,
+        )
     asm.finalize(col, smooth=True)
 
 
 def _build_side_shelf_armchair_and_fan(mats: Dict[str, Any], col: Any) -> None:
-    """白色边桌 + 深灰小沙发（自然折衣）+ 真实镂空钢丝网罩 AUCMA 落地扇（微移避免遮挡 cam_wide）。"""
-    # 1. 白色延展边桌 + 农夫山泉矿泉水提包
+    """白色边桌（诺梵松露实拍包装）+ 深灰小沙发（自然折衣）+ 真实镂空钢丝网罩 AUCMA 落地扇。"""
+    # 1. 白色延展边桌 + 诺梵松露绿盒（实拍正面）+ 农夫山泉矿泉水提包
     shelf = _MeshAssembler("Prop_Kitchen_Side_Shelf", mats)
     shelf.add_box((0.025, 0.54), (3.58, 4.18), (0.00, 0.68), "cabinet_cream_white", bevel=0.004)
     shelf.add_box((0.02, 0.56), (3.56, 4.20), (0.68, 0.71), "cabinet_cream_white", bevel=0.004)
     shelf.add_box((0.18, 0.44), (3.62, 3.86), (0.71, 0.92), "bottle_green_pack", bevel=0.005)
+    shelf.add_uv_box_front((0.18, 0.442), (3.62, 3.86), (0.71, 0.92), "box_nuofan_green", face_dir="+X")
+    shelf.add_uv_box_front((0.18, 0.44), (3.62, 3.862), (0.71, 0.92), "box_nuofan_green", face_dir="+Y")
     shelf.add_box((0.56, 0.80), (3.58, 3.82), (0.00, 0.24), "plastic_blue", bevel=0.008)
     shelf.add_box((0.58, 0.78), (3.60, 3.80), (0.24, 0.45), "bottle_green_pack", bevel=0.012)
     shelf.finalize(col, smooth=False)
@@ -914,14 +1111,190 @@ def _build_portable_wardrobe_and_luggage(mats: Dict[str, Any], col: Any, ph_load
     lug.finalize(col, smooth=True)
 
 
-def _build_broom_and_entry_props(mats: Dict[str, Any], col: Any) -> None:
-    """衣柜旁扫把簸箕 + 玄关三层黑鞋架 + 波点地垫与拖鞋。"""
-    broom = _MeshAssembler("Prop_Broom_And_Dustpan", mats)
-    broom.add_box((2.82, 3.08), (3.62, 3.84), (0.00, 0.03), "plastic_white_appliance", bevel=0.004)
-    broom.add_box((2.84, 3.06), (3.64, 3.69), (0.01, 0.14), "clothes_black", bevel=0.005)
-    broom.add_cylinder((2.95, 3.67, 0.54), 0.010, 0.010, 0.84, "plastic_white_appliance", rot_xyz_deg=(6.0, -5.0, 0.0), segments=12)
-    broom.add_cylinder((3.04, 3.74, 0.48), 0.009, 0.009, 0.78, "plastic_white_appliance", rot_xyz_deg=(4.0, 3.0, 0.0), segments=12)
-    broom.finalize(col, smooth=True)
+def _add_slide_slipper(
+    asm: _MeshAssembler,
+    center_xy: Tuple[float, float],
+    z_floor: float,
+    yaw_deg: float,
+    mat_key: str,
+    length: float = 0.23,
+    width: float = 0.095,
+) -> None:
+    """建造曲线鞋底 + 中空拱形鞋带的一字拖（告别实心方砖）。"""
+    import mathutils
+
+    cx, cy = center_xy
+    yaw = math.radians(yaw_deg)
+    rot_m = mathutils.Matrix.Rotation(yaw, 3, "Z")
+    base = mathutils.Vector((cx, cy, z_floor))
+
+    def _xform(lx: float, ly: float, lz: float) -> mathutils.Vector:
+        return rot_m @ mathutils.Vector((lx, ly, lz)) + base
+
+    # 1. 微弧 contoured 鞋底（前后掌平滑上翘）
+    before_sole = set(asm.bm.faces)
+    nx, ny = 12, 6
+    top_g, bot_g = [], []
+    for ix in range(nx + 1):
+        tx = ix / nx
+        lx = (tx - 0.5) * length
+        # 鞋头略宽、鞋跟略收的真实脚型轮廓
+        half_w = width * 0.5 * (0.76 + 0.24 * math.sin(tx * math.pi) ** 0.55 + 0.10 * (tx - 0.45))
+        toe_lift = 0.008 * max(0.0, (tx - 0.72) / 0.28) ** 2
+        heel_lift = 0.004 * max(0.0, (0.20 - tx) / 0.20) ** 2
+        thick = 0.015 - 0.003 * math.sin(tx * math.pi)
+        row_t, row_b = [], []
+        for iy in range(ny + 1):
+            ty = iy / ny
+            ly = (ty * 2.0 - 1.0) * half_w
+            rim_cup = 0.0035 * ((ty * 2.0 - 1.0) ** 2)
+            row_t.append(asm.bm.verts.new(_xform(lx, ly, toe_lift + heel_lift + thick + rim_cup)))
+            row_b.append(asm.bm.verts.new(_xform(lx, ly, toe_lift + heel_lift)))
+        top_g.append(row_t)
+        bot_g.append(row_b)
+
+    for ix in range(nx):
+        for iy in range(ny):
+            asm.bm.faces.new((top_g[ix][iy], top_g[ix + 1][iy], top_g[ix + 1][iy + 1], top_g[ix][iy + 1]))
+            asm.bm.faces.new((bot_g[ix][iy + 1], bot_g[ix + 1][iy + 1], bot_g[ix + 1][iy], bot_g[ix][iy]))
+    for ix in range(nx):
+        asm.bm.faces.new((bot_g[ix][0], bot_g[ix + 1][0], top_g[ix + 1][0], top_g[ix][0]))
+        asm.bm.faces.new((top_g[ix][ny], top_g[ix + 1][ny], bot_g[ix + 1][ny], bot_g[ix][ny]))
+    for iy in range(ny):
+        asm.bm.faces.new((top_g[0][iy], top_g[0][iy + 1], bot_g[0][iy + 1], bot_g[0][iy]))
+        asm.bm.faces.new((bot_g[nx][iy], bot_g[nx][iy + 1], top_g[nx][iy + 1], top_g[nx][iy]))
+    asm._assign_new_faces(before_sole, mat_key)
+
+    # 2. 前掌真实中空拱形宽鞋面带
+    before_strap = set(asm.bm.faces)
+    n_arch = 10
+    sx0, sx1 = 0.02 * length, 0.28 * length
+    half_sw = width * 0.49
+    strap_t = 0.008
+    arch_h = 0.036
+    outer_f, outer_b, inner_f, inner_b = [], [], [], []
+    for i in range(n_arch + 1):
+        t = i / n_arch
+        ang = t * math.pi
+        ly_i = -half_sw * math.cos(ang)
+        lz_i = 0.012 + arch_h * math.sin(ang) ** 0.85
+        ly_o = -(half_sw + strap_t) * math.cos(ang)
+        lz_o = 0.012 + (arch_h + strap_t) * math.sin(ang) ** 0.85
+        inner_b.append(asm.bm.verts.new(_xform(sx0, ly_i, lz_i)))
+        inner_f.append(asm.bm.verts.new(_xform(sx1, ly_i, lz_i)))
+        outer_b.append(asm.bm.verts.new(_xform(sx0, ly_o, lz_o)))
+        outer_f.append(asm.bm.verts.new(_xform(sx1, ly_o, lz_o)))
+    for i in range(n_arch):
+        asm.bm.faces.new((outer_b[i], outer_f[i], outer_f[i + 1], outer_b[i + 1]))
+        asm.bm.faces.new((inner_f[i], inner_b[i], inner_b[i + 1], inner_f[i + 1]))
+        asm.bm.faces.new((inner_b[i], outer_b[i], outer_b[i + 1], inner_b[i + 1]))
+        asm.bm.faces.new((outer_f[i], inner_f[i], inner_f[i + 1], outer_f[i + 1]))
+    asm.bm.faces.new((inner_b[0], inner_f[0], outer_f[0], outer_b[0]))
+    asm.bm.faces.new((outer_b[-1], outer_f[-1], inner_f[-1], inner_b[-1]))
+    asm._assign_new_faces(before_strap, mat_key)
+
+
+def _add_crinkled_bag(
+    asm: _MeshAssembler,
+    center_xy: Tuple[float, float],
+    z_base: float,
+    radii: Tuple[float, float, float],
+    mat_key: str,
+    phase: float = 0.0,
+) -> None:
+    """建造底部贴合台面、表面带高频褶皱并带提手耳环的半透明白色塑料袋。"""
+    import bmesh
+    import mathutils
+
+    cx, cy = center_xy
+    rx, ry, rz = radii
+    before = set(asm.bm.faces)
+    ret = bmesh.ops.create_icosphere(asm.bm, subdivisions=3, radius=1.0)
+    verts = ret["verts"]
+    for v in verts:
+        nx, ny, nz = v.co.x, v.co.y, v.co.z
+        crinkle = (
+            1.0
+            + 0.14 * math.sin(nx * 7.5 + phase) * math.cos(ny * 6.8 - phase)
+            + 0.09 * math.sin((nz * 9.0 + nx * 5.2) + phase * 1.7)
+            + 0.05 * math.cos(ny * 13.0 - nz * 8.0)
+        )
+        px = cx + nx * rx * crinkle
+        py = cy + ny * ry * crinkle
+        # 上部略收拢成扎口团状，底部平滑压平在 z_base
+        pz = z_base + (nz * 0.5 + 0.5) * (rz * 2.0) * (0.88 + 0.14 * crinkle)
+        if nz < -0.55:
+            pz = z_base + max(0.0, (nz + 0.85) * 0.025)
+        v.co = mathutils.Vector((px, py, max(z_base, pz)))
+    asm._assign_new_faces(before, mat_key)
+
+    # 袋口两只翘起的塑料提手耳
+    top_z = z_base + rz * 1.78
+    for side in (-1.0, 1.0):
+        ear_pts = [
+            (cx + side * rx * 0.18, cy, top_z - 0.01),
+            (cx + side * rx * 0.34, cy + side * ry * 0.12, top_z + 0.032),
+            (cx + side * rx * 0.12, cy - side * ry * 0.10, top_z + 0.048),
+            (cx + side * rx * 0.04, cy, top_z),
+        ]
+        asm.add_cable_polyline(ear_pts, 0.006, mat_key, segments=6)
+
+
+def _add_hinged_flap(
+    asm: _MeshAssembler,
+    hinge_p0: Tuple[float, float, float],
+    hinge_p1: Tuple[float, float, float],
+    out_xy: Tuple[float, float],
+    width: float,
+    tilt_up_deg: float,
+    mat_key: str,
+    thickness: float = 0.005,
+) -> None:
+    """绕铰链边 hinge_p0->hinge_p1 朝 out_xy 外扩并向上抬起 tilt_up_deg 度的纸箱盖板（零悬空）。"""
+    import bmesh
+    import mathutils
+
+    v0 = mathutils.Vector(hinge_p0)
+    v1 = mathutils.Vector(hinge_p1)
+    out_h = mathutils.Vector((out_xy[0], out_xy[1], 0.0)).normalized()
+    ang = math.radians(tilt_up_deg)
+    unit_dir = (out_h * math.cos(ang) + mathutils.Vector((0.0, 0.0, math.sin(ang)))).normalized()
+    axis = (v1 - v0).normalized()
+    nrm_u = axis.cross(unit_dir).normalized()
+    dir_v = unit_dir * width
+    nrm_v = nrm_u * (thickness * 0.5)
+
+    pts = [
+        v0 - nrm_v,
+        v1 - nrm_v,
+        v1 + dir_v - nrm_v,
+        v0 + dir_v - nrm_v,
+        v0 + nrm_v,
+        v1 + nrm_v,
+        v1 + dir_v + nrm_v,
+        v0 + dir_v + nrm_v,
+    ]
+    before = set(asm.bm.faces)
+    bv = [asm.bm.verts.new(p) for p in pts]
+    asm.bm.faces.new((bv[0], bv[3], bv[2], bv[1]))
+    asm.bm.faces.new((bv[4], bv[5], bv[6], bv[7]))
+    asm.bm.faces.new((bv[0], bv[1], bv[5], bv[4]))
+    asm.bm.faces.new((bv[2], bv[3], bv[7], bv[6]))
+    asm.bm.faces.new((bv[1], bv[2], bv[6], bv[5]))
+    asm.bm.faces.new((bv[3], bv[0], bv[4], bv[7]))
+    bmesh.ops.recalc_face_normals(asm.bm, faces=[f for f in asm.bm.faces if f not in before])
+    asm._assign_new_faces(before, mat_key)
+
+
+def _build_broom_and_entry_props(mats: Dict[str, Any], col: Any, ph_loaded: set) -> None:
+    """衣柜旁扫把簸箕 + 玄关三层黑鞋架（多部件运动鞋）+ 波点地垫与一字拖。"""
+    if "plastic_broom" not in ph_loaded:
+        broom = _MeshAssembler("Prop_Broom_And_Dustpan", mats)
+        broom.add_box((2.82, 3.08), (3.62, 3.84), (0.00, 0.03), "plastic_white_appliance", bevel=0.004)
+        broom.add_box((2.84, 3.06), (3.64, 3.69), (0.01, 0.14), "clothes_black", bevel=0.005)
+        broom.add_cylinder((2.95, 3.67, 0.54), 0.010, 0.010, 0.84, "plastic_white_appliance", rot_xyz_deg=(6.0, -5.0, 0.0), segments=12)
+        broom.add_cylinder((3.04, 3.74, 0.48), 0.009, 0.009, 0.78, "plastic_white_appliance", rot_xyz_deg=(4.0, 3.0, 0.0), segments=12)
+        broom.finalize(col, smooth=True)
 
     entry = _MeshAssembler("Prop_Entry_ShoeRack_And_Mat", mats)
     for sx in (2.23, 2.49):
@@ -929,53 +1302,88 @@ def _build_broom_and_entry_props(mats: Dict[str, Any], col: Any) -> None:
             entry.add_cylinder((sx, sy, 0.27), 0.007, 0.007, 0.54, "metal_dark_frame", segments=10)
     for tz in (0.08, 0.28, 0.48):
         entry.add_box((2.23, 2.49), (1.75, 2.11), (tz, tz + 0.012), "metal_dark_frame")
-        entry.add_box((2.26, 2.46), (1.79, 1.90), (tz + 0.012, tz + 0.095), "clothes_black", bevel=0.014)
-        entry.add_box((2.26, 2.46), (1.94, 2.05), (tz + 0.012, tz + 0.095), "clothes_black", bevel=0.014)
+        # 6 双多部件运动鞋：白/米白橡胶鞋底 + 黑色鞋身 + 圆润鞋头 + 抬高脚踝领口与后跟提耳
+        for sy_c, yaw in ((1.845, 3.0), (1.995, -4.0)):
+            entry.add_box((2.248, 2.472), (sy_c - 0.047, sy_c + 0.047), (tz + 0.012, tz + 0.028), "plastic_beige", bevel=0.006, rot_xyz_deg=(0.0, 0.0, yaw))
+            entry.add_box((2.260, 2.462), (sy_c - 0.042, sy_c + 0.042), (tz + 0.026, tz + 0.068), "clothes_black", bevel=0.014, rot_xyz_deg=(0.0, 0.0, yaw))
+            entry.add_ellipsoid((2.295, sy_c, tz + 0.042), (0.052, 0.042, 0.026), "clothes_black", rot_xyz_deg=(0.0, 0.0, yaw), subdivisions=2)
+            entry.add_box((2.382, 2.460), (sy_c - 0.039, sy_c + 0.039), (tz + 0.060, tz + 0.104), "clothes_black", bevel=0.012, rot_xyz_deg=(0.0, 0.0, yaw))
+            entry.add_box((2.452, 2.468), (sy_c - 0.014, sy_c + 0.014), (tz + 0.088, tz + 0.114), "metal_dark_frame", bevel=0.004, rot_xyz_deg=(0.0, 0.0, yaw))
 
     entry.add_box((1.72, 2.26), (1.22, 1.84), (0.00, 0.009), "mat_polka_red", bevel=0.004)
-    entry.add_box((1.84, 2.06), (1.42, 1.52), (0.009, 0.044), "plastic_white_appliance", bevel=0.010, rot_xyz_deg=(0.0, 0.0, 18.0))
-    entry.add_box((1.76, 1.98), (1.56, 1.66), (0.009, 0.044), "plastic_white_appliance", bevel=0.010, rot_xyz_deg=(0.0, 0.0, -12.0))
+    _add_slide_slipper(entry, (1.95, 1.47), 0.009, 18.0, "plastic_white_appliance", length=0.225, width=0.095)
+    _add_slide_slipper(entry, (1.87, 1.61), 0.009, -12.0, "plastic_white_appliance", length=0.225, width=0.095)
 
-    entry.add_box((2.18, 2.29), (3.28, 3.50), (0.00, 0.048), "plastic_blue", bevel=0.012, rot_xyz_deg=(0.0, 0.0, 6.0))
-    entry.add_box((2.32, 2.43), (3.28, 3.50), (0.00, 0.048), "plastic_blue", bevel=0.012, rot_xyz_deg=(0.0, 0.0, -4.0))
+    _add_slide_slipper(entry, (2.235, 3.39), 0.00, 96.0, "plastic_blue", length=0.23, width=0.098)
+    _add_slide_slipper(entry, (2.375, 3.39), 0.00, 86.0, "plastic_blue", length=0.23, width=0.098)
     entry.finalize(col, smooth=True)
 
 
 def _build_kitchen_appliances_and_props(mats: Dict[str, Any], col: Any, ph_loaded: set) -> None:
-    """厨房台面精细厨电厨具与地面收纳（已加载 Poly Haven 扫描件的位置自动避让）。"""
+    """厨房台面精细厨电厨具、实拍标签、掀盖沃柑纸箱、白色塑料袋与地面收纳。"""
     asm = _MeshAssembler("Prop_Kitchen_Extras", mats)
 
-    # 1. 地面锚定件（min_z = 0.0）
+    # 1. 地面锚定件（min_z = 0.0）+ 草莓乳味饮品实拍彩箱贴面
     asm.add_cylinder((0.82, 2.62, 0.135), 0.092, 0.122, 0.27, "plastic_blue", segments=22)
     asm.add_box((0.68, 0.84), (3.00, 3.30), (0.00, 0.34), "carton_red", bevel=0.003)
+    asm.add_uv_box_front((0.68, 0.8415), (3.00, 3.30), (0.005, 0.335), "carton_strawberry_red", face_dir="+X")
+    asm.add_uv_box_front((0.685, 0.835), (2.9985, 3.30), (0.005, 0.335), "carton_strawberry_red", face_dir="-Y")
+    asm.add_uv_box_front((0.685, 0.835), (3.00, 3.3015), (0.005, 0.335), "carton_strawberry_red", face_dir="+Y")
 
-    # 2. 电磁炉 + 带长手柄与茶黑玻璃盖炒锅 + 保温杯
+    # 2. 电磁炉 + 带长手柄与茶黑玻璃盖炒锅（保温杯优先使用 Poly Haven 扫描件）
     asm.add_box((0.12, 0.48), (2.78, 3.16), (0.82, 0.865), "glass_black_appliance", bevel=0.005)
     asm.add_cylinder((0.30, 2.97, 0.910), 0.105, 0.155, 0.09, "metal_dark_frame", segments=26)
     asm.add_torus((0.30, 2.97, 0.955), 0.152, 0.005, "metal_stainless", major_seg=24, minor_seg=6)
     asm.add_ellipsoid((0.30, 2.97, 0.968), (0.148, 0.148, 0.040), "glass_dark_smoke", subdivisions=2)
     asm.add_cylinder((0.30, 2.97, 1.012), 0.020, 0.022, 0.022, "metal_dark_frame", segments=14)
     asm.add_rod((0.30, 2.82, 0.94), (0.36, 2.65, 0.98), 0.011, "metal_dark_frame", segments=10)
-    asm.add_cylinder((0.36, 2.68, 0.945), 0.034, 0.034, 0.25, "metal_stainless", segments=18)
+    if "plastic_thermos" not in ph_loaded:
+        asm.add_cylinder((0.36, 2.68, 0.945), 0.034, 0.034, 0.25, "metal_stainless", segments=18)
 
-    # 3. 转角两台电饭煲 + 叠放白瓷碗（电水壶优先使用 Poly Haven 扫描 3D 模型）
+    # 3. 转角两台电饭煲 + 后方掀开竖立的深色椭圆内盖 + 叠放白瓷碗
     asm.add_box((0.14, 0.39), (2.00, 2.24), (0.82, 1.00), "metal_dark_frame", bevel=0.020)
+    asm.add_ellipsoid((0.135, 2.12, 1.095), (0.014, 0.105, 0.112), "metal_dark_frame", rot_xyz_deg=(0.0, -10.0, 0.0), subdivisions=2)
+    asm.add_ellipsoid((0.146, 2.12, 1.095), (0.007, 0.086, 0.092), "metal_stainless", rot_xyz_deg=(0.0, -10.0, 0.0), subdivisions=2)
+
     asm.add_cylinder((0.26, 2.48, 0.92), 0.125, 0.130, 0.20, "metal_dark_frame", segments=24)
     asm.add_cylinder((0.26, 2.48, 1.022), 0.120, 0.110, 0.022, "metal_stainless", segments=22)
+    asm.add_ellipsoid((0.145, 2.48, 1.095), (0.014, 0.112, 0.110), "metal_dark_frame", rot_xyz_deg=(0.0, -12.0, 0.0), subdivisions=2)
+    asm.add_ellipsoid((0.156, 2.48, 1.095), (0.007, 0.092, 0.090), "metal_stainless", rot_xyz_deg=(0.0, -12.0, 0.0), subdivisions=2)
+
     if "vintage_electric_kettle" not in ph_loaded:
         asm.add_cylinder((0.46, 2.02, 0.905), 0.070, 0.054, 0.17, "metal_stainless", segments=20)
         asm.add_rod((0.52, 2.02, 0.96), (0.52, 2.02, 0.85), 0.008, "metal_dark_frame", segments=8)
     for b_idx in range(3):
         asm.add_cylinder((0.64, 2.16, 0.838 + b_idx * 0.024), 0.066, 0.086, 0.042, "ceramic_white", segments=20)
 
-    # 4. 水槽边粉色洗洁精 + 沃柑纸箱（清洁喷瓶与纸箱优先用 Poly Haven 扫描件）
-    asm.add_cylinder((1.12, 1.94, 0.91), 0.034, 0.028, 0.18, "bottle_pink", segments=16)
+    # 4. 水槽边立白粉色洗洁精（柱面实拍标签）
+    asm.add_cylinder((1.12, 1.94, 0.91), 0.033, 0.031, 0.18, "bottle_pink", segments=20)
+    asm.add_uv_cylinder_label((1.12, 1.94, 0.895), 0.0338, 0.115, "bottle_liby_pink", facing_yaw_deg=85.0, segments=20)
     asm.add_cylinder((1.12, 1.94, 1.015), 0.012, 0.012, 0.032, "plastic_white_appliance", segments=12)
     if "multi_cleaner_bottle" not in ph_loaded:
         asm.add_cylinder((1.22, 1.94, 0.90), 0.026, 0.022, 0.16, "towel_mustard_yellow", segments=16)
         asm.add_cylinder((1.22, 1.94, 0.992), 0.011, 0.011, 0.024, "bottle_amber", segments=12)
-    if "cardboard_box_01" not in ph_loaded:
-        asm.add_box((0.28, 0.61), (3.20, 3.50), (0.82, 0.97), "cardboard_kraft", bevel=0.004, rot_xyz_deg=(0.0, 0.0, -8.0))
+
+    # 5. 台面右侧掀盖沃柑纸箱（中空四壁 + +X/+Y 实拍贴图 + 四片铰链倾斜牛皮纸盖板）
+    bx0, bx1, by0, by1, bz0, bz1 = 0.24, 0.56, 3.17, 3.45, 0.82, 0.96
+    wt = 0.010
+    asm.add_box((bx0, bx1), (by0, by1), (bz0, bz0 + 0.014), "cardboard_kraft")
+    asm.add_box((bx0, bx0 + wt), (by0, by1), (bz0, bz1), "cardboard_kraft")
+    asm.add_box((bx1 - wt, bx1), (by0, by1), (bz0, bz1), "cardboard_kraft")
+    asm.add_box((bx0, bx1), (by0, by0 + wt), (bz0, bz1), "cardboard_kraft")
+    asm.add_box((bx0, bx1), (by1 - wt, by1), (bz0, bz1), "cardboard_kraft")
+    asm.add_uv_box_front((bx0, bx1 + 0.0012), (by0, by1), (bz0 + 0.004, bz1 - 0.004), "box_wogan_cardboard", face_dir="+X")
+    asm.add_uv_box_front((bx0, bx1), (by0, by1 + 0.0012), (bz0 + 0.004, bz1 - 0.004), "box_wogan_cardboard", face_dir="+Y")
+    # 掀开倾斜的牛皮纸盖板（避免碰触墙面、塑料袋或电磁炉）
+    _add_hinged_flap(asm, (bx0, by0, bz1), (bx0, by1, bz1), (-1.0, 0.0), 0.085, 58.0, "cardboard_kraft")
+    _add_hinged_flap(asm, (bx1, by0, bz1), (bx1, by1, bz1), (1.0, 0.0), 0.085, 28.0, "cardboard_kraft")
+    _add_hinged_flap(asm, (bx0, by0, bz1), (bx1, by0, bz1), (0.0, -1.0), 0.075, 48.0, "cardboard_kraft")
+    _add_hinged_flap(asm, (bx0, by1, bz1), (bx1, by1, bz1), (0.0, 1.0), 0.075, 32.0, "cardboard_kraft")
+
+    # 6. 台面 3 只揉皱半透明白色塑料袋（严格落在厨房石英石台面 X∈[0.05,0.59], Y∈[2.46,3.52], Z=0.82）
+    _add_crinkled_bag(asm, (0.135, 3.26), 0.82, (0.072, 0.068, 0.062), "plastic_bag_translucent", phase=0.4)
+    _add_crinkled_bag(asm, (0.145, 3.43), 0.82, (0.080, 0.070, 0.074), "plastic_bag_translucent", phase=2.1)
+    _add_crinkled_bag(asm, (0.515, 2.59), 0.82, (0.070, 0.064, 0.058), "plastic_bag_translucent", phase=4.0)
 
     asm.finalize(col, smooth=True)
 
@@ -1003,7 +1411,8 @@ def _build_laundry_fridge_and_bathroom_props(mats: Dict[str, Any], col: Any, ph_
     laundry.add_cylinder((2.48, 1.32, 0.32), 0.030, 0.042, 0.34, "clothes_black", segments=14)
     if "bleach_bottle" not in ph_loaded:
         laundry.add_cylinder((2.18, 0.24, 0.14), 0.068, 0.058, 0.28, "plastic_beige", segments=14)
-    laundry.add_cylinder((1.88, 0.24, 0.13), 0.055, 0.048, 0.26, "plastic_white_appliance", segments=14)
+    if "all_purpose_cleaner" not in ph_loaded:
+        laundry.add_cylinder((1.88, 0.24, 0.13), 0.055, 0.048, 0.26, "plastic_white_appliance", segments=14)
     laundry.finalize(col, smooth=True)
 
     bath = _MeshAssembler("Prop_Bathroom_Toilet_And_Details", mats)
@@ -1022,7 +1431,7 @@ def _build_laundry_fridge_and_bathroom_props(mats: Dict[str, Any], col: Any, ph_
 
 
 def _import_polyhaven_scanned_props(props_col: Any, arch_col: Any) -> set:
-    """自动缓存并摆入 Poly Haven CC0 高精度扫描 3D 道具（纸箱、电水壶、洗衣液/清洁剂瓶）。"""
+    """自动缓存并摆入 Poly Haven CC0 高精度扫描 3D 道具（纸箱、电水壶、洗衣液/清洁剂瓶、保温杯、扫把）。"""
     loaded: set = set()
     try:
         cfg = load_config()
@@ -1035,9 +1444,11 @@ def _import_polyhaven_scanned_props(props_col: Any, arch_col: Any) -> set:
     placements = [
         ("cardboard_box_01", props_col, (2.96, 7.39, 0.0), 0.32, -8.0, "PH_Cardboard_Suitcase"),
         ("cardboard_box_01", props_col, (2.97, 8.08, 0.0), 0.34, 14.0, "PH_Cardboard_Window"),
-        ("cardboard_box_01", arch_col, (0.43, 3.34, 0.82), 0.17, -12.0, "PH_Cardboard_Kitchen"),
         ("vintage_electric_kettle", arch_col, (0.46, 2.02, 0.82), 0.21, 35.0, "PH_Electric_Kettle"),
+        ("plastic_thermos", arch_col, (0.36, 2.68, 0.82), 0.25, 20.0, "PH_Thermos"),
+        ("plastic_broom", props_col, (2.96, 3.70, 0.0), 1.05, 15.0, "PH_Broom"),
         ("bleach_bottle", props_col, (2.18, 0.24, 0.0), 0.29, 18.0, "PH_Detergent_Floor"),
+        ("all_purpose_cleaner", props_col, (1.88, 0.24, 0.0), 0.26, -12.0, "PH_Vanity_Cleaner"),
         ("multi_cleaner_bottle", arch_col, (1.22, 1.94, 0.82), 0.23, -15.0, "PH_Kitchen_Cleaner"),
     ]
 
@@ -1103,7 +1514,7 @@ def _import_optional_project_assets(col: Any) -> None:
 
 
 def build_props(mats: Dict[str, Any]) -> None:
-    """构建并放置卧室、电脑桌、厨房、玄关与卫浴全部家具摆件至 Props 集合（v3：物理布料 + Poly Haven 扫描资产）。"""
+    """构建并放置卧室、电脑桌、厨房、玄关与卫浴全部家具摆件至 Props 集合（v4：实拍贴图/立牌 + 高蓬松布料 + 扫描资产）。"""
     col = get_or_create_collection("Props")
     arch_col = get_or_create_collection("Architecture")
     ph_loaded = _import_polyhaven_scanned_props(col, arch_col)
@@ -1114,8 +1525,8 @@ def build_props(mats: Dict[str, Any]) -> None:
     _build_desk_stool_and_bin(mats, col)
     _build_side_shelf_armchair_and_fan(mats, col)
     _build_portable_wardrobe_and_luggage(mats, col, ph_loaded)
-    _build_broom_and_entry_props(mats, col)
+    _build_broom_and_entry_props(mats, col, ph_loaded)
     _build_kitchen_appliances_and_props(mats, col, ph_loaded)
     _build_laundry_fridge_and_bathroom_props(mats, col, ph_loaded)
     _import_optional_project_assets(col)
-    print(f"[props] my_bedroom v3 家具与摆件构建完成（对象数={len(col.objects)}）")
+    print(f"[props] my_bedroom v4 家具与摆件构建完成（对象数={len(col.objects)}）")

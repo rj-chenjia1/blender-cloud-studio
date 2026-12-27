@@ -318,14 +318,19 @@ def _build_pleated_curtain(
     for iz in range(nz + 1):
         tz = iz / nz
         z = z0 + (z1 - z0) * tz
-        amp_z = amplitude * (1.14 - 0.26 * tz)
+        amp_z = amplitude * (1.18 - 0.28 * tz)
         row_f = []
         row_b = []
         for ix in range(nx + 1):
             tx = ix / nx
             x = x0 + (x1 - x0) * tx
-            wave = math.sin(tx * folds * 2.0 * math.pi) * amp_z + 0.006 * math.sin(tx * folds * 4.0 * math.pi)
-            y = y_center + wave
+            wave = (
+                math.sin(tx * folds * 2.0 * math.pi)
+                + 0.30 * math.sin(tx * (folds * 1.37) * 2.0 * math.pi + 0.7)
+                + 0.16 * math.cos(tx * folds * 4.0 * math.pi)
+            ) * amp_z
+            billow = 0.022 * math.sin(tx * 3.1 * math.pi + 0.4) * max(0.0, (0.25 - tz) / 0.25) ** 1.5
+            y = y_center + wave + billow
             row_f.append(bm.verts.new((x, y - thickness * 0.5, z)))
             row_b.append(bm.verts.new((x, y + thickness * 0.5, z)))
         front_grid.append(row_f)
