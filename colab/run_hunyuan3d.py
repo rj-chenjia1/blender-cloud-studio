@@ -41,16 +41,53 @@ def _log_mem(tag: str) -> None:
         pass
 
 
+_LOG_FILE: Optional[Path] = None
+
+
+def _log_line(msg: str) -> None:
+    print(msg, flush=True)
+    if _LOG_FILE is not None:
+        try:
+            _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with _LOG_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(msg + "\n")
+        except Exception:
+            pass
+
+
 def _run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None, check: bool = True) -> int:
-    print(f"[hy3d] $ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=False)
-    if check and proc.returncode != 0:
-        raise RuntimeError(f"命令失败 (exit={proc.returncode}): {' '.join(cmd)}")
-    return proc.returncode
+    _log_line(f"[hy3d] $ {' '.join(cmd)}")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    log_fh = _LOG_FILE.open("a", encoding="utf-8") if _LOG_FILE is not None else None
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if log_fh is not None:
+                log_fh.write(line)
+                log_fh.flush()
+    finally:
+        if log_fh is not None:
+            log_fh.close()
+    rc = proc.wait()
+    if check and rc != 0:
+        raise RuntimeError(f"命令失败 (exit={rc}): {' '.join(cmd)}")
+    return rc
 
 
 def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
     """在 Colab 上安装兼容版依赖，并编译 custom_rasterizer 与 mesh_processor。"""
+    import py_compile
+
     if not hy3d_dir.is_dir():
         _run(["git", "clone", "--depth", "1", "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git", str(hy3d_dir)])
 
@@ -75,14 +112,16 @@ def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
     _run([sys.executable, "-m", "pip", "install", "-q", *pip_pkgs])
     _run([sys.executable, "-m", "pip", "install", "-q", "onnxruntime"], check=False)
 
-    # 防御性补丁：确保 multiview_utils.py 传入 trust_remote_code=True（#379）
+    # 防御性补丁：先还原上游文件，再将 trust_remote_code=True 追加到关键字参数末尾并做 py_compile 校验
     mv_utils = hy3d_dir / "hy3dgen" / "texgen" / "utils" / "multiview_utils.py"
     if mv_utils.is_file():
+        subprocess.run(["git", "-C", str(hy3d_dir), "checkout", "--", "hy3dgen/texgen/utils/multiview_utils.py"], check=False)
         src = mv_utils.read_text(encoding="utf-8")
-        if "trust_remote_code" not in src and "from_pretrained(" in src:
-            patched = src.replace("from_pretrained(", "from_pretrained(trust_remote_code=True, ")
+        if "trust_remote_code" not in src and "torch_dtype=torch.float16)" in src:
+            patched = src.replace("torch_dtype=torch.float16)", "torch_dtype=torch.float16, trust_remote_code=True)")
             mv_utils.write_text(patched, encoding="utf-8")
-            print("[hy3d] 已为 multiview_utils.py 注入 trust_remote_code=True 防御补丁", flush=True)
+            py_compile.compile(str(mv_utils), doraise=True)
+            _log_line("[hy3d] 已安全为 multiview_utils.py 注入 trust_remote_code=True 并通过语法校验")
 
     env = os.environ.copy()
     env.setdefault("TORCH_CUDA_ARCH_LIST", "7.5;8.0;8.6;8.9;9.0")
@@ -666,11 +705,14 @@ def main() -> int:
         _stage_paint(args, hy3d_dir, drive_root, inputs_dir, assets_dir, web_dir, logs_dir)
         return 0
 
+    global _LOG_FILE
     for d in (assets_dir, web_dir, logs_dir):
         d.mkdir(parents=True, exist_ok=True)
+    _LOG_FILE = logs_dir / "hunyuan3d.log"
+    _LOG_FILE.write_text(f"=== Hunyuan3D run started {_now_iso()} ===\n", encoding="utf-8")
 
     t0 = time.time()
-    print(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 v2 ({_now_iso()}) ===", flush=True)
+    _log_line(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 v2.1 ({_now_iso()}) ===")
     _log_mem("start")
 
     # 1. 环境准备与编译（子进程独立安装）
