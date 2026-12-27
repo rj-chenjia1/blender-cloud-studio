@@ -633,6 +633,42 @@ def _stage_delight(args: argparse.Namespace, hy3d_dir: Path, inputs_dir: Path) -
     print(f"[hy3d] 去高光完成: {out_path.name} ({delighted.size}) | 耗时={time.time() - t0:.1f}s", flush=True)
 
 
+def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
+    """删除 7GB FP32 unet .bin，并将 vae/text_encoder 小 .bin 转为 safetensors，确保 diffusers 全程零拷贝 mmap。"""
+    import torch
+    from safetensors.torch import save_file
+
+    # 1. 若本地缓存已有 7GB FP32 unet .bin 且同目录存在 3.5GB .safetensors，直接移除 .bin 防误加载
+    unet_bin = mv_dir / "unet" / "diffusion_pytorch_model.bin"
+    unet_safe = mv_dir / "unet" / "diffusion_pytorch_model.safetensors"
+    if unet_bin.exists() and unet_safe.exists():
+        try:
+            unet_bin.unlink()
+            print("[hy3d] 已清理冗余 7GB unet .bin，强制使用 3.5GB safetensors", flush=True)
+        except OSError:
+            pass
+
+    # 2. 转换 vae 与 text_encoder 的小 .bin 为 fp16 safetensors（避免 diffusers 全局回退到 use_safetensors=False）
+    conversions = [
+        (mv_dir / "vae" / "diffusion_pytorch_model.bin", mv_dir / "vae" / "diffusion_pytorch_model.safetensors"),
+        (mv_dir / "text_encoder" / "pytorch_model.bin", mv_dir / "text_encoder" / "model.safetensors"),
+    ]
+    for bin_p, safe_p in conversions:
+        if bin_p.exists() and not safe_p.exists():
+            print(f"[hy3d] 转换 {bin_p.parent.name}/{bin_p.name} -> {safe_p.name} (fp16 safetensors)...", flush=True)
+            sd = torch.load(str(bin_p), map_location="cpu", weights_only=False)
+            clean_sd = {}
+            for k, v in sd.items():
+                if isinstance(v, torch.Tensor):
+                    t = v.detach().contiguous()
+                    if t.is_floating_point():
+                        t = t.to(torch.float16)
+                    clean_sd[k] = t.clone()
+            save_file(clean_sd, str(safe_p))
+            del sd, clean_sd
+            gc.collect()
+
+
 def _stage_paint(
     args: argparse.Namespace,
     hy3d_dir: Path,
@@ -642,7 +678,7 @@ def _stage_paint(
     web_dir: Path,
     logs_dir: Path,
 ) -> None:
-    """独立子进程：仅加载 Multiview_Diffusion_Net（跳过 delight 节省 ~4.5GB RAM），在 12.7GB 内存下稳跑 2K 贴图。"""
+    """独立子进程：仅加载 Multiview_Diffusion_Net（全 safetensors mmap，<3GB CPU RAM，T4/L4 均可稳跑）。"""
     if str(hy3d_dir) not in sys.path:
         sys.path.insert(0, str(hy3d_dir))
 
@@ -676,15 +712,28 @@ def _stage_paint(
             # 去高光已由独立子进程 --stage delight 完成，此处直接透传避免双模型叠加 OOM
             self.models["delight_model"] = lambda img: img
             self.models["multiview_model"] = Multiview_Diffusion_Net(self.config)
+            pipe = self.models["multiview_model"].pipeline
+            if torch.cuda.is_available():
+                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                if vram_gb < 18.0:
+                    try:
+                        pipe.enable_attention_slicing()
+                        if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+                            pipe.vae.enable_slicing()
+                        print(f"[hy3d] 检测到 {vram_gb:.1f}GB 显存，已开启 attention/VAE slicing 省显存", flush=True)
+                    except Exception:
+                        pass
 
     t_paint = time.time()
-    print(f"[hy3d] 仅加载 Multiview Paint ({args.paint_subfolder}) 2K 贴图绘制管线...", flush=True)
+    print(f"[hy3d] 下载/加载 Multiview Paint ({args.paint_subfolder})（跳过 7GB 冗余 unet .bin）...", flush=True)
     snap_dir = huggingface_hub.snapshot_download(
         repo_id="tencent/Hunyuan3D-2",
         allow_patterns=[f"{args.paint_subfolder}/*"],
+        ignore_patterns=["**/unet/*.bin", "*/unet/*.bin"],
     )
-    mv_dir = os.path.join(snap_dir, args.paint_subfolder)
-    cfg = Hunyuan3DTexGenConfig("", mv_dir, args.paint_subfolder)
+    mv_dir = Path(snap_dir) / args.paint_subfolder
+    _ensure_safetensors_in_paint_dir(mv_dir)
+    cfg = Hunyuan3DTexGenConfig("", str(mv_dir), args.paint_subfolder)
     pipe_paint = _PaintOnlyPipeline(cfg)
     _log_mem("paint_loaded")
 
