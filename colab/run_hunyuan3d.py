@@ -112,16 +112,10 @@ def _ensure_hunyuan3d_env(hy3d_dir: Path) -> None:
     _run([sys.executable, "-m", "pip", "install", "-q", *pip_pkgs])
     _run([sys.executable, "-m", "pip", "install", "-q", "onnxruntime"], check=False)
 
-    # 防御性补丁：先还原上游文件，再将 trust_remote_code=True 追加到关键字参数末尾并做 py_compile 校验
+    # diffusers==0.31.0 原生兼容 custom_pipeline，确保上游文件保持干净
     mv_utils = hy3d_dir / "hy3dgen" / "texgen" / "utils" / "multiview_utils.py"
     if mv_utils.is_file():
         subprocess.run(["git", "-C", str(hy3d_dir), "checkout", "--", "hy3dgen/texgen/utils/multiview_utils.py"], check=False)
-        src = mv_utils.read_text(encoding="utf-8")
-        if "trust_remote_code" not in src and "torch_dtype=torch.float16)" in src:
-            patched = src.replace("torch_dtype=torch.float16)", "torch_dtype=torch.float16, trust_remote_code=True)")
-            mv_utils.write_text(patched, encoding="utf-8")
-            py_compile.compile(str(mv_utils), doraise=True)
-            _log_line("[hy3d] 已安全为 multiview_utils.py 注入 trust_remote_code=True 并通过语法校验")
 
     env = os.environ.copy()
     env.setdefault("TORCH_CUDA_ARCH_LIST", "7.5;8.0;8.6;8.9;9.0")
@@ -583,6 +577,62 @@ def _build_lossless_figure_viewer_html(glb_bytes: bytes, title: str = "Bunny Fig
 """
 
 
+def _recenter_rgba_image(image: "Image.Image", border_ratio: float = 0.2) -> "Image.Image":
+    """与 Hunyuan3DPaintPipeline.recenter_image 完全一致的居中裁切留白。"""
+    import numpy as np
+    from PIL import Image
+
+    if image.mode == "RGB":
+        return image
+    if image.mode == "L":
+        return image.convert("RGB")
+    alpha_channel = np.array(image)[:, :, 3]
+    non_zero = np.argwhere(alpha_channel > 0)
+    if non_zero.size == 0:
+        raise ValueError("输入抠图全透明")
+    min_r, min_c = non_zero.min(axis=0)
+    max_r, max_c = non_zero.max(axis=0)
+    cropped = image.crop((min_c, min_r, max_c + 1, max_r + 1))
+    w, h = cropped.size
+    bw = int(w * border_ratio)
+    bh = int(h * border_ratio)
+    nw, nh = w + 2 * bw, h + 2 * bh
+    sq = max(nw, nh)
+    out = Image.new("RGBA", (sq, sq), (255, 255, 255, 0))
+    out.paste(cropped, ((sq - nw) // 2 + bw, (sq - nh) // 2 + bh))
+    return out
+
+
+def _stage_delight(args: argparse.Namespace, hy3d_dir: Path, inputs_dir: Path) -> None:
+    """独立子进程：仅加载去高光模型 Light_Shadow_Remover -> 输出 inputs/delighted_front.png 后立即释放内存。"""
+    if str(hy3d_dir) not in sys.path:
+        sys.path.insert(0, str(hy3d_dir))
+
+    import huggingface_hub
+    from PIL import Image
+    from hy3dgen.texgen.pipelines import Hunyuan3DTexGenConfig
+    from hy3dgen.texgen.utils.dehighlight_utils import Light_Shadow_Remover
+
+    _log_mem("delight_start")
+    t0 = time.time()
+    snap_dir = huggingface_hub.snapshot_download(
+        repo_id="tencent/Hunyuan3D-2",
+        allow_patterns=["hunyuan3d-delight-v2-0/*"],
+    )
+    delight_dir = os.path.join(snap_dir, "hunyuan3d-delight-v2-0")
+    cfg = Hunyuan3DTexGenConfig(delight_dir, "", args.paint_subfolder)
+    remover = Light_Shadow_Remover(cfg)
+
+    front_img = Image.open(inputs_dir / "cutout_front.png").convert("RGBA")
+    recentered = _recenter_rgba_image(front_img, border_ratio=0.2)
+    delighted = remover(recentered)
+    out_path = inputs_dir / "delighted_front.png"
+    delighted.save(out_path)
+    if hasattr(os, "sync"):
+        os.sync()
+    print(f"[hy3d] 去高光完成: {out_path.name} ({delighted.size}) | 耗时={time.time() - t0:.1f}s", flush=True)
+
+
 def _stage_paint(
     args: argparse.Namespace,
     hy3d_dir: Path,
@@ -592,36 +642,53 @@ def _stage_paint(
     web_dir: Path,
     logs_dir: Path,
 ) -> None:
-    """独立子进程：加载 figure_bunny_white.glb -> 2K 贴图绘制 -> 归一化导出 GLB & 无损 360° HTML。"""
+    """独立子进程：仅加载 Multiview_Diffusion_Net（跳过 delight 节省 ~4.5GB RAM），在 12.7GB 内存下稳跑 2K 贴图。"""
     if str(hy3d_dir) not in sys.path:
         sys.path.insert(0, str(hy3d_dir))
 
+    import huggingface_hub
     import torch
     import trimesh
     from PIL import Image
-    from hy3dgen.texgen import Hunyuan3DPaintPipeline
+    from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline, Hunyuan3DTexGenConfig
+    from hy3dgen.texgen.utils.multiview_utils import Multiview_Diffusion_Net
 
     _log_mem("paint_start")
     white_glb = assets_dir / "figure_bunny_white.glb"
     if not white_glb.is_file():
         raise FileNotFoundError(f"未找到白模: {white_glb}")
 
+    delighted_path = inputs_dir / "delighted_front.png"
+    if not delighted_path.is_file():
+        raise FileNotFoundError(f"未找到去高光参考图: {delighted_path}")
+
     loaded = trimesh.load(str(white_glb), force="mesh")
     if isinstance(loaded, trimesh.Scene):
-        geoms = list(loaded.geometry.values())
-        mesh = trimesh.util.concatenate(geoms)
+        mesh = trimesh.util.concatenate(list(loaded.geometry.values()))
     else:
         mesh = loaded
 
-    front_img = Image.open(inputs_dir / "cutout_front.png").convert("RGBA")
+    delighted_img = Image.open(delighted_path).convert("RGB")
+
+    class _PaintOnlyPipeline(Hunyuan3DPaintPipeline):
+        def load_models(self):
+            torch.cuda.empty_cache()
+            # 去高光已由独立子进程 --stage delight 完成，此处直接透传避免双模型叠加 OOM
+            self.models["delight_model"] = lambda img: img
+            self.models["multiview_model"] = Multiview_Diffusion_Net(self.config)
 
     t_paint = time.time()
-    print(f"[hy3d] 加载 tencent/Hunyuan3D-2 ({args.paint_subfolder}) 2K 贴图绘制管线...", flush=True)
-    pipe_paint = Hunyuan3DPaintPipeline.from_pretrained(
-        "tencent/Hunyuan3D-2",
-        subfolder=args.paint_subfolder,
+    print(f"[hy3d] 仅加载 Multiview Paint ({args.paint_subfolder}) 2K 贴图绘制管线...", flush=True)
+    snap_dir = huggingface_hub.snapshot_download(
+        repo_id="tencent/Hunyuan3D-2",
+        allow_patterns=[f"{args.paint_subfolder}/*"],
     )
-    textured_mesh = pipe_paint(mesh, image=front_img)
+    mv_dir = os.path.join(snap_dir, args.paint_subfolder)
+    cfg = Hunyuan3DTexGenConfig("", mv_dir, args.paint_subfolder)
+    pipe_paint = _PaintOnlyPipeline(cfg)
+    _log_mem("paint_loaded")
+
+    textured_mesh = pipe_paint(mesh, image=delighted_img)
     print(f"[hy3d] 2K 贴图绘制完成 | 耗时={time.time() - t_paint:.1f}s", flush=True)
 
     del pipe_paint
@@ -674,7 +741,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--paint-subfolder", default="hunyuan3d-paint-v2-0-turbo", help="贴图模型子目录")
     p.add_argument("--force", action="store_true", help="强制重新生成（忽略已有白模/抠图断点）")
     # 内部子阶段调度参数（用于彻底进程隔离防 CPU RAM OOM）
-    p.add_argument("--stage", default="all", choices=("all", "cutout_one", "shape", "paint"))
+    p.add_argument("--stage", default="all", choices=("all", "cutout_one", "shape", "delight", "paint"))
     p.add_argument("--src", default="")
     p.add_argument("--dst", default="")
     p.add_argument("--rembg-model", default="birefnet-general")
@@ -701,6 +768,9 @@ def main() -> int:
     if args.stage == "shape":
         _stage_shape(args, hy3d_dir, inputs_dir, assets_dir)
         return 0
+    if args.stage == "delight":
+        _stage_delight(args, hy3d_dir, inputs_dir)
+        return 0
     if args.stage == "paint":
         _stage_paint(args, hy3d_dir, drive_root, inputs_dir, assets_dir, web_dir, logs_dir)
         return 0
@@ -712,7 +782,7 @@ def main() -> int:
     _LOG_FILE.write_text(f"=== Hunyuan3D run started {_now_iso()} ===\n", encoding="utf-8")
 
     t0 = time.time()
-    _log_line(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 v2.1 ({_now_iso()}) ===")
+    _log_line(f"[hy3d] === 启动 Hunyuan3D-2mv 多视角手办重建 v2.2 ({_now_iso()}) ===")
     _log_mem("start")
 
     # 1. 环境准备与编译（子进程独立安装）
@@ -737,14 +807,21 @@ def main() -> int:
         common.append("--sync-bedroom")
 
     if not args.force and white_glb.is_file() and white_glb.stat().st_size > 100_000:
-        print(f"[hy3d] 复用已有白模断点: {white_glb} ({white_glb.stat().st_size / 1024:.1f} KB)", flush=True)
+        _log_line(f"[hy3d] 复用已有白模断点: {white_glb} ({white_glb.stat().st_size / 1024:.1f} KB)")
     else:
         _run([sys.executable, str(script_path), "--stage", "shape", *common])
 
-    # 4. 独立子进程跑 2K 贴图绘制 + 归一化 + 无损 360° 展台生成
+    # 4. 独立子进程跑去高光（释放 ~4.5GB 内存后再进 Paint，12.7GB T4 也能稳过）
+    delighted_path = inputs_dir / "delighted_front.png"
+    if not args.force and delighted_path.is_file() and delighted_path.stat().st_size > 10_000:
+        _log_line(f"[hy3d] 复用已有去高光断点: {delighted_path}")
+    else:
+        _run([sys.executable, str(script_path), "--stage", "delight", *common])
+
+    # 5. 独立子进程仅加载 Multiview Paint -> 2K 贴图 + 归一化 + 无损 360° 展台生成
     _run([sys.executable, str(script_path), "--stage", "paint", *common])
 
-    print(f"[hy3d] === 全部阶段完成 | 总耗时={time.time() - t0:.1f}s ===", flush=True)
+    _log_line(f"[hy3d] === 全部阶段完成 | 总耗时={time.time() - t0:.1f}s ===")
     return 0
 
 
