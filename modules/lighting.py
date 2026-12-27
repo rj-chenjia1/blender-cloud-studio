@@ -77,9 +77,9 @@ def setup_lighting(scene: Any) -> Any:
     sky_node.sky_type = "NISHITA"
     sky_node.sun_disc = True
     sky_node.sun_size = math.radians(2.2)
-    sky_node.sun_intensity = 0.85
-    sky_node.sun_elevation = math.radians(34.0)
-    sky_node.sun_rotation = math.radians(162.0)
+    sky_node.sun_intensity = 0.90
+    sky_node.sun_elevation = math.radians(31.0)
+    sky_node.sun_rotation = math.radians(158.0)
     sky_node.altitude = 80.0
     sky_node.air_density = 1.2
     sky_node.dust_density = 1.6
@@ -88,31 +88,31 @@ def setup_lighting(scene: Any) -> Any:
     links.new(sky_node.outputs["Color"], bg_node.inputs["Color"])
     links.new(bg_node.outputs["Background"], out_node.inputs["Surface"])
 
-    # 2. 落地窗主天光柔和面光（沿 -Y 射入卧室并微向下倾 12°，确保 64 spp 低噪点与真实方向阴影）
+    # 2. 落地窗主天光柔和面光（收窄散射角至 105°，强化卧室纵深明暗层次）
     _add_area_light(
         name="Light_Window_Daylight",
         location=(1.60, 8.32, 1.32),
         rot_xyz_deg=(-78.0, 0.0, 0.0),
-        energy=165.0,
-        color=(0.94, 0.97, 1.0),
+        energy=175.0,
+        color=(0.95, 0.975, 1.0),
         shape="RECTANGLE",
         size=2.20,
         size_y=2.00,
-        spread_deg=115.0,
+        spread_deg=105.0,
         collection=light_col,
     )
 
-    # 3. 卧室中段极柔和吸顶补光（保持窗光主导方向感，同时避免书桌与床底死黑）
+    # 3. 卧室中段低功率柔和补光（保留床品褶皱与家具底部立体阴影）
     _add_area_light(
         name="Light_Bedroom_SoftFill",
         location=(1.60, 5.50, 2.56),
         rot_xyz_deg=(0.0, 0.0, 0.0),
-        energy=32.0,
-        color=(1.0, 0.96, 0.91),
+        energy=22.0,
+        color=(1.0, 0.955, 0.90),
         shape="DISK",
         size=0.58,
         size_y=0.58,
-        spread_deg=135.0,
+        spread_deg=130.0,
         collection=light_col,
     )
 

@@ -1,10 +1,10 @@
-"""Blender 4.2 现代单身公寓写实材质库（my_bedroom）：PBR 贴图 + AO 墙角暗影 + 室内真实质感。
+"""Blender 4.2 现代单身公寓写实材质库（v2 精修版）：修复竖墙砖缝、去塑料反光、精调木纹/织物/屏幕/窗景。
 
 严格遵守 Blender 4.2 LTS 节点规范：
 - 噪声节点统一使用 ShaderNodeTexNoise（严禁 ShaderNodeNoiseTexture / ShaderNodeMusgraveTexture）；
 - 混合节点统一使用 ShaderNodeMix + data_type='RGBA'，并按 socket type 选取（严禁 ShaderNodeMixRGB）；
 - Principled BSDF 仅通过 set_bsdf_input 安全赋值 4.2 合法接口名；
-- 支持自动读取 projects/<project_name>/inputs/ 中用户上传的自定义贴图，缺失时优雅回退 Poly Haven PBR 或程序化节点。
+- 支持自动读取 projects/<project_name>/inputs/ 中用户上传的实拍贴图（如 screen_laptop.jpg / mousepad_kirby.jpg）。
 """
 
 from __future__ import annotations
@@ -50,11 +50,11 @@ def _apply_ao_crevice(
     links: Any,
     color_out: Any,
     distance: float = 0.38,
-    factor: float = 0.42,
-    dark_tint: Tuple[float, float, float, float] = (0.38, 0.38, 0.40, 1.0),
+    factor: float = 0.45,
+    dark_tint: Tuple[float, float, float, float] = (0.36, 0.36, 0.38, 1.0),
     location: Tuple[float, float] = (200, 220),
 ) -> Any:
-    """在墙角、家具接触缝与褶皱凹陷处叠加自然 AO 环境光遮蔽。"""
+    """在墙角、家具接触缝与织物褶皱凹陷处叠加自然 AO 环境光遮蔽。"""
     ao = nodes.new(type="ShaderNodeAmbientOcclusion")
     ao.samples = 8
     ao.location = (location[0] - 320, location[1] + 220)
@@ -62,7 +62,7 @@ def _apply_ao_crevice(
 
     ao_ramp = nodes.new(type="ShaderNodeValToRGB")
     ao_ramp.location = (location[0] - 120, location[1] + 220)
-    ao_ramp.color_ramp.elements[0].position = 0.10
+    ao_ramp.color_ramp.elements[0].position = 0.08
     ao_ramp.color_ramp.elements[0].color = dark_tint
     ao_ramp.color_ramp.elements[1].position = 0.90
     ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
@@ -88,7 +88,7 @@ def _reset_material(name: str) -> Tuple[Any, Any, Any, Any, Any]:
     nodes.clear()
 
     output = nodes.new(type="ShaderNodeOutputMaterial")
-    output.location = (940, 0)
+    output.location = (960, 0)
     bsdf = nodes.new(type="ShaderNodeBsdfPrincipled")
     bsdf.location = (560, 0)
     links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
@@ -99,6 +99,7 @@ def _add_object_mapping(
     nodes: Any,
     links: Any,
     scale: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+    offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     rotation: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     location: Tuple[float, float] = (-1180, 0),
 ) -> Any:
@@ -107,10 +108,36 @@ def _add_object_mapping(
     tex_coord.location = (location[0], location[1])
     mapping = nodes.new(type="ShaderNodeMapping")
     mapping.location = (location[0] + 200, location[1])
+    mapping.inputs["Location"].default_value = offset
     mapping.inputs["Scale"].default_value = scale
     mapping.inputs["Rotation"].default_value = rotation
     links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
     return mapping
+
+
+def _add_wall_planar_vector(
+    nodes: Any,
+    links: Any,
+    location: Tuple[float, float] = (-1260, 0),
+) -> Tuple[Any, Any]:
+    """构建世界空间竖墙 2D 平面坐标 (U = X + Y, V = Z, 0)，使东西/南北竖墙均有完整横竖砖缝。"""
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (location[0], location[1])
+    sep = nodes.new(type="ShaderNodeSeparateXYZ")
+    sep.location = (location[0] + 180, location[1])
+    links.new(geom.outputs["Position"], sep.inputs["Vector"])
+
+    add_xy = nodes.new(type="ShaderNodeMath")
+    add_xy.operation = "ADD"
+    add_xy.location = (location[0] + 360, location[1] + 80)
+    links.new(sep.outputs["X"], add_xy.inputs[0])
+    links.new(sep.outputs["Y"], add_xy.inputs[1])
+
+    comb = nodes.new(type="ShaderNodeCombineXYZ")
+    comb.location = (location[0] + 540, location[1])
+    links.new(add_xy.outputs["Value"], comb.inputs["X"])
+    links.new(sep.outputs["Z"], comb.inputs["Y"])
+    return geom.outputs["Position"], comb.outputs["Vector"]
 
 
 def _load_image(path: Path, colorspace: str) -> Any:
@@ -125,7 +152,7 @@ def _load_image(path: Path, colorspace: str) -> Any:
 
 
 def _discover_inputs_textures() -> Dict[str, Path]:
-    """尝试从当前项目 inputs/ 目录扫描可选实拍贴图（如 tex_floor.jpg / screen_laptop.jpg 等）。"""
+    """自动扫描当前项目 inputs/ 目录中的实拍贴图（如 screen_laptop.jpg / mousepad_kirby.jpg）。"""
     found: Dict[str, Path] = {}
     try:
         cfg = load_config()
@@ -151,9 +178,9 @@ def _build_pbr_tinted(
     normal_strength: float,
     desaturate: float = 0.0,
     brightness_mult: float = 1.0,
-    specular_ior: float = 0.35,
-    ao_distance: float = 0.42,
-    ao_factor: float = 0.42,
+    specular_ior: float = 0.25,
+    ao_distance: float = 0.45,
+    ao_factor: float = 0.46,
 ) -> Any:
     """复用 Poly Haven PBR 贴图（BOX 投影），支持去饱和调色、AO 暗角与物理粗糙度映射。"""
     mat, nodes, links, bsdf, _ = _reset_material(name)
@@ -229,28 +256,28 @@ def _build_pbr_tinted(
 
 
 def _create_wall_white(pbr_cache: Dict[str, Dict[str, Path]]) -> Any:
-    """现代室内哑光微暖白乳胶漆墙面（带微滚涂颗粒与墙角 AO，控制反照率防过曝）。"""
+    """现代室内哑光微暖白乳胶漆墙面（带微细滚涂质感与墙角 AO）。"""
     if "white_wall" in pbr_cache:
         return _build_pbr_tinted(
             "wall_white",
             pbr_cache["white_wall"],
             mapping_scale=(0.55, 0.55, 0.55),
-            tint_rgba=(0.76, 0.765, 0.77, 1.0),
-            tint_factor=0.72,
-            rough_range=(0.82, 0.93),
-            normal_strength=0.14,
-            desaturate=0.65,
-            brightness_mult=1.08,
-            specular_ior=0.22,
-            ao_distance=0.52,
-            ao_factor=0.46,
+            tint_rgba=(0.75, 0.755, 0.755, 1.0),
+            tint_factor=0.76,
+            rough_range=(0.86, 0.95),
+            normal_strength=0.10,
+            desaturate=0.75,
+            brightness_mult=1.06,
+            specular_ior=0.16,
+            ao_distance=0.55,
+            ao_factor=0.50,
         )
 
     mat, nodes, links, bsdf, _ = _reset_material("wall_white")
     mapping = _add_object_mapping(nodes, links, scale=(1.5, 1.5, 1.5), location=(-1080, 0))
     noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-680, 120)
-    noise.inputs["Scale"].default_value = 32.0
+    noise.inputs["Scale"].default_value = 38.0
     noise.inputs["Detail"].default_value = 6.0
     noise.inputs["Roughness"].default_value = 0.65
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
@@ -258,29 +285,29 @@ def _create_wall_white(pbr_cache: Dict[str, Dict[str, Path]]) -> Any:
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-340, 180)
     ramp.color_ramp.elements[0].position = 0.20
-    ramp.color_ramp.elements[0].color = (0.71, 0.715, 0.72, 1.0)
+    ramp.color_ramp.elements[0].color = (0.70, 0.705, 0.71, 1.0)
     ramp.color_ramp.elements[1].position = 0.85
-    ramp.color_ramp.elements[1].color = (0.77, 0.775, 0.78, 1.0)
+    ramp.color_ramp.elements[1].color = (0.76, 0.765, 0.768, 1.0)
     links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
 
-    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.52, factor=0.46, location=(80, 180))
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.55, factor=0.50, location=(80, 180))
     links.new(col_out, bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.88)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.22)
+    set_bsdf_input(bsdf, "Roughness", 0.90)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.16)
 
     bump = nodes.new(type="ShaderNodeBump")
     bump.location = (180, -220)
-    bump.inputs["Strength"].default_value = 0.05
-    bump.inputs["Distance"].default_value = 0.004
+    bump.inputs["Strength"].default_value = 0.04
+    bump.inputs["Distance"].default_value = 0.003
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
-def _create_ceiling_oneway() -> Any:
-    """单向可见哑光白吊顶：室内仰视实体可见且正常反弹光线；顶部俯视（cam_top）透明直视室内。"""
-    mat, nodes, links, bsdf, output = _reset_material("ceiling_oneway")
+def _create_ceiling_oneway(name: str = "ceiling_oneway", emissive_strength: float = 0.0) -> Any:
+    """单向可见哑光白吊顶/灯罩：室内仰视实体（或发光）且物理遮光；顶部俯视（cam_top）透明直视室内。"""
+    mat, nodes, links, bsdf, output = _reset_material(name)
     mat.use_backface_culling = True
 
     rgb = nodes.new(type="ShaderNodeRGB")
@@ -289,10 +316,12 @@ def _create_ceiling_oneway() -> Any:
 
     col_out = _apply_ao_crevice(nodes, links, rgb.outputs[0], distance=0.45, factor=0.40, location=(140, 220))
     links.new(col_out, bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.90)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.18)
+    set_bsdf_input(bsdf, "Roughness", 0.90 if emissive_strength <= 0.0 else 0.25)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.16)
+    if emissive_strength > 0.0:
+        set_bsdf_input(bsdf, "Emission Color", (0.95, 0.97, 1.0, 1.0))
+        set_bsdf_input(bsdf, "Emission Strength", emissive_strength)
 
-    # 仅当“相机视线”从上方击中背面时切换为透明，保证 GI 与阴影 100% 物理封闭
     geom = nodes.new(type="ShaderNodeNewGeometry")
     geom.location = (180, -260)
     lp = nodes.new(type="ShaderNodeLightPath")
@@ -317,47 +346,53 @@ def _create_ceiling_oneway() -> Any:
 
 
 def _create_floor_wood(pbr_cache: Dict[str, Dict[str, Path]]) -> Any:
-    """卧室浅冷灰橡木复合地板（木板沿 X 方向拼铺，带木纹与微哑光倒角缝）。"""
+    """卧室浅冷灰橡木复合地板（真实长条木板 1.25m × 0.195m、超细 V 槽拼缝与细腻木纹）。"""
     mat, nodes, links, bsdf, _ = _reset_material("floor_wood")
-    mapping = _add_object_mapping(nodes, links, scale=(0.85, 4.8, 1.0), location=(-1280, 0))
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1420, 160)
 
-    # 程序化冷灰橡木拼缝与直纹
+    # 长条木板拼缝（直接按世界米尺：长 1.25m、宽 0.195m、细缝 2.2mm）
     brick = nodes.new(type="ShaderNodeTexBrick")
-    brick.location = (-920, 320)
-    brick.offset = 0.42
+    brick.location = (-980, 320)
+    brick.offset = 0.37
     brick.inputs["Scale"].default_value = 1.0
-    brick.inputs["Mortar Size"].default_value = 0.008
-    brick.inputs["Mortar Smooth"].default_value = 0.15
-    brick.inputs["Brick Width"].default_value = 1.15
-    brick.inputs["Row Height"].default_value = 0.92
-    brick.inputs["Color1"].default_value = (0.31, 0.305, 0.295, 1.0)
-    brick.inputs["Color2"].default_value = (0.38, 0.375, 0.362, 1.0)
-    brick.inputs["Mortar"].default_value = (0.14, 0.138, 0.132, 1.0)
-    links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
+    brick.inputs["Mortar Size"].default_value = 0.0022
+    brick.inputs["Mortar Smooth"].default_value = 0.12
+    brick.inputs["Brick Width"].default_value = 1.25
+    brick.inputs["Row Height"].default_value = 0.195
+    brick.inputs["Color1"].default_value = (0.315, 0.310, 0.300, 1.0)
+    brick.inputs["Color2"].default_value = (0.385, 0.380, 0.368, 1.0)
+    brick.inputs["Mortar"].default_value = (0.21, 0.205, 0.198, 1.0)
+    links.new(geom.outputs["Position"], brick.inputs["Vector"])
+
+    # 沿 X 轴方向拉长的细腻橡木直纹
+    grain_map = nodes.new(type="ShaderNodeMapping")
+    grain_map.location = (-1180, -40)
+    grain_map.inputs["Scale"].default_value = (1.1, 16.0, 1.0)
+    links.new(geom.outputs["Position"], grain_map.inputs["Vector"])
 
     grain_noise = nodes.new(type="ShaderNodeTexNoise")
-    grain_noise.location = (-920, -20)
-    grain_noise.inputs["Scale"].default_value = 4.2
+    grain_noise.location = (-940, -40)
+    grain_noise.inputs["Scale"].default_value = 3.6
     grain_noise.inputs["Detail"].default_value = 10.0
-    grain_noise.inputs["Roughness"].default_value = 0.62
-    grain_noise.inputs["Distortion"].default_value = 1.1
-    links.new(mapping.outputs["Vector"], grain_noise.inputs["Vector"])
+    grain_noise.inputs["Roughness"].default_value = 0.60
+    grain_noise.inputs["Distortion"].default_value = 0.9
+    links.new(grain_map.outputs["Vector"], grain_noise.inputs["Vector"])
 
     grain_ramp = nodes.new(type="ShaderNodeValToRGB")
-    grain_ramp.location = (-640, -20)
-    grain_ramp.color_ramp.elements[0].position = 0.25
-    grain_ramp.color_ramp.elements[0].color = (0.76, 0.75, 0.74, 1.0)
+    grain_ramp.location = (-660, -40)
+    grain_ramp.color_ramp.elements[0].position = 0.22
+    grain_ramp.color_ramp.elements[0].color = (0.78, 0.775, 0.765, 1.0)
     grain_ramp.color_ramp.elements[1].position = 0.80
     grain_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(grain_noise.outputs["Fac"], grain_ramp.inputs["Fac"])
 
-    _, _, mix_a, mix_b, col_out = create_mix_color(nodes, "MULTIPLY", 0.55, location=(-360, 220))
+    _, _, mix_a, mix_b, col_out = create_mix_color(nodes, "MULTIPLY", 0.58, location=(-360, 220))
     links.new(brick.outputs["Color"], mix_a)
     links.new(grain_ramp.outputs["Color"], mix_b)
 
-    # 若 Poly Haven old_wood PBR 已缓存，叠合真实木纹粗糙度与法线细节
     if "old_wood" in pbr_cache and "diff" in pbr_cache["old_wood"]:
-        pbr_map = _add_object_mapping(nodes, links, scale=(0.45, 0.85, 0.45), location=(-1280, -340))
+        pbr_map = _add_object_mapping(nodes, links, scale=(0.45, 0.95, 0.45), location=(-1280, -340))
         diff_img = nodes.new(type="ShaderNodeTexImage")
         diff_img.location = (-880, -320)
         diff_img.projection = "BOX"
@@ -367,45 +402,44 @@ def _create_floor_wood(pbr_cache: Dict[str, Dict[str, Path]]) -> Any:
 
         hsv = nodes.new(type="ShaderNodeHueSaturation")
         hsv.location = (-600, -320)
-        hsv.inputs["Saturation"].default_value = 0.18
-        hsv.inputs["Value"].default_value = 1.35
+        hsv.inputs["Saturation"].default_value = 0.14
+        hsv.inputs["Value"].default_value = 1.40
         links.new(diff_img.outputs["Color"], hsv.inputs["Color"])
 
         prev_col = col_out
-        _, _, pa, pb, col_out = create_mix_color(nodes, "MULTIPLY", 0.28, location=(-120, 220))
+        _, _, pa, pb, col_out = create_mix_color(nodes, "MULTIPLY", 0.24, location=(-120, 220))
         links.new(prev_col, pa)
         links.new(hsv.outputs["Color"], pb)
 
     col_out = _apply_ao_crevice(nodes, links, col_out, distance=0.45, factor=0.52, location=(180, 220))
     links.new(col_out, bsdf.inputs["Base Color"])
 
-    # 微哑光木地板粗糙度（0.34~0.48）
     mr = nodes.new(type="ShaderNodeMapRange")
     mr.location = (80, -140)
     mr.clamp = True
     mr.inputs["From Min"].default_value = 0.2
     mr.inputs["From Max"].default_value = 0.8
-    mr.inputs["To Min"].default_value = 0.34
-    mr.inputs["To Max"].default_value = 0.48
+    mr.inputs["To Min"].default_value = 0.38
+    mr.inputs["To Max"].default_value = 0.54
     links.new(grain_noise.outputs["Fac"], mr.inputs["Value"])
     links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
 
     bump_grain = nodes.new(type="ShaderNodeBump")
     bump_grain.location = (80, -360)
-    bump_grain.inputs["Strength"].default_value = 0.08
-    bump_grain.inputs["Distance"].default_value = 0.004
+    bump_grain.inputs["Strength"].default_value = 0.06
+    bump_grain.inputs["Distance"].default_value = 0.003
     links.new(grain_noise.outputs["Fac"], bump_grain.inputs["Height"])
 
     bump_seam = nodes.new(type="ShaderNodeBump")
     bump_seam.location = (280, -360)
     bump_seam.invert = True
-    bump_seam.inputs["Strength"].default_value = 0.28
-    bump_seam.inputs["Distance"].default_value = 0.006
+    bump_seam.inputs["Strength"].default_value = 0.16
+    bump_seam.inputs["Distance"].default_value = 0.004
     links.new(brick.outputs["Fac"], bump_seam.inputs["Height"])
     links.new(bump_grain.outputs["Normal"], bump_seam.inputs["Normal"])
     links.new(bump_seam.outputs["Normal"], bsdf.inputs["Normal"])
 
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.44)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.36)
     return mat
 
 
@@ -414,51 +448,57 @@ def _create_tile_marble(
     base_light: Tuple[float, float, float, float],
     base_vein: Tuple[float, float, float, float],
     mortar_rgba: Tuple[float, float, float, float],
-    tile_scale: Tuple[float, float, float],
     rough_range: Tuple[float, float],
     brick_w: float = 0.60,
     row_h: float = 0.60,
+    vertical_wall: bool = False,
+    coat_weight: float = 0.16,
 ) -> Any:
-    """厨房/卫生间/玄关大理石纹瓷砖（支持浅灰亮面与淋浴深灰岩板）。"""
+    """厨房/玄关/卫生间大理石纹瓷砖（竖墙采用 (X+Y, Z) 坐标映射确保横竖砖缝齐全）。"""
     mat, nodes, links, bsdf, _ = _reset_material(name)
-    mapping = _add_object_mapping(nodes, links, scale=tile_scale, location=(-1280, 0))
 
-    # 大理石云雾纹理
+    if vertical_wall:
+        pos_3d, tile_vec = _add_wall_planar_vector(nodes, links, location=(-1460, 0))
+    else:
+        geom = nodes.new(type="ShaderNodeNewGeometry")
+        geom.location = (-1320, 0)
+        pos_3d = geom.outputs["Position"]
+        tile_vec = geom.outputs["Position"]
+
     vein_noise = nodes.new(type="ShaderNodeTexNoise")
-    vein_noise.location = (-900, 260)
-    vein_noise.inputs["Scale"].default_value = 2.6
+    vein_noise.location = (-860, 260)
+    vein_noise.inputs["Scale"].default_value = 2.4
     vein_noise.inputs["Detail"].default_value = 8.0
-    vein_noise.inputs["Roughness"].default_value = 0.64
-    vein_noise.inputs["Distortion"].default_value = 1.8
-    links.new(mapping.outputs["Vector"], vein_noise.inputs["Vector"])
+    vein_noise.inputs["Roughness"].default_value = 0.65
+    vein_noise.inputs["Distortion"].default_value = 1.9
+    links.new(pos_3d, vein_noise.inputs["Vector"])
 
     vein_ramp = nodes.new(type="ShaderNodeValToRGB")
-    vein_ramp.location = (-600, 260)
+    vein_ramp.location = (-560, 260)
     vein_ramp.color_ramp.elements[0].position = 0.30
     vein_ramp.color_ramp.elements[0].color = base_vein
     vein_ramp.color_ramp.elements[1].position = 0.72
     vein_ramp.color_ramp.elements[1].color = base_light
     links.new(vein_noise.outputs["Fac"], vein_ramp.inputs["Fac"])
 
-    # 规整瓷砖缝
     brick = nodes.new(type="ShaderNodeTexBrick")
-    brick.location = (-900, -120)
+    brick.location = (-860, -120)
     brick.offset = 0.0
     brick.inputs["Scale"].default_value = 1.0
-    brick.inputs["Mortar Size"].default_value = 0.006
-    brick.inputs["Mortar Smooth"].default_value = 0.10
+    brick.inputs["Mortar Size"].default_value = 0.004
+    brick.inputs["Mortar Smooth"].default_value = 0.12
     brick.inputs["Brick Width"].default_value = brick_w
     brick.inputs["Row Height"].default_value = row_h
     brick.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
-    brick.inputs["Color2"].default_value = (0.96, 0.96, 0.96, 1.0)
+    brick.inputs["Color2"].default_value = (0.96, 0.965, 0.97, 1.0)
     brick.inputs["Mortar"].default_value = mortar_rgba
-    links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
+    links.new(tile_vec, brick.inputs["Vector"])
 
-    _, _, ma, mb, col_out = create_mix_color(nodes, "MULTIPLY", 0.92, location=(-260, 220))
+    _, _, ma, mb, col_out = create_mix_color(nodes, "MULTIPLY", 0.90, location=(-240, 220))
     links.new(vein_ramp.outputs["Color"], ma)
     links.new(brick.outputs["Color"], mb)
 
-    col_out = _apply_ao_crevice(nodes, links, col_out, distance=0.40, factor=0.45, location=(140, 220))
+    col_out = _apply_ao_crevice(nodes, links, col_out, distance=0.40, factor=0.46, location=(140, 220))
     links.new(col_out, bsdf.inputs["Base Color"])
 
     mr = nodes.new(type="ShaderNodeMapRange")
@@ -474,64 +514,70 @@ def _create_tile_marble(
     bump = nodes.new(type="ShaderNodeBump")
     bump.location = (220, -320)
     bump.invert = True
-    bump.inputs["Strength"].default_value = 0.26
-    bump.inputs["Distance"].default_value = 0.005
+    bump.inputs["Strength"].default_value = 0.22
+    bump.inputs["Distance"].default_value = 0.004
     links.new(brick.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.52)
-    set_bsdf_input(bsdf, "Coat Weight", 0.22 if rough_range[0] < 0.25 else 0.05)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.12)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.45)
+    set_bsdf_input(bsdf, "Coat Weight", coat_weight)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.14)
     return mat
 
 
 def _create_quartz_countertop() -> Any:
-    """厨房浅白微颗粒石英石台面（带细密灰白矿点与光泽）。"""
+    """厨房浅白微颗粒石英石台面。"""
     mat, nodes, links, bsdf, _ = _reset_material("countertop_quartz")
     mapping = _add_object_mapping(nodes, links, scale=(8.0, 8.0, 8.0), location=(-1100, 0))
 
     speck = nodes.new(type="ShaderNodeTexNoise")
     speck.location = (-680, 160)
-    speck.inputs["Scale"].default_value = 38.0
+    speck.inputs["Scale"].default_value = 42.0
     speck.inputs["Detail"].default_value = 8.0
     speck.inputs["Roughness"].default_value = 0.72
     links.new(mapping.outputs["Vector"], speck.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-360, 160)
-    ramp.color_ramp.elements[0].position = 0.38
+    ramp.color_ramp.elements[0].position = 0.36
     ramp.color_ramp.elements[0].color = (0.58, 0.59, 0.58, 1.0)
     ramp.color_ramp.elements[1].position = 0.68
     ramp.color_ramp.elements[1].color = (0.76, 0.765, 0.75, 1.0)
     links.new(speck.outputs["Fac"], ramp.inputs["Fac"])
 
-    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.28, factor=0.45, location=(100, 160))
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.28, factor=0.46, location=(100, 160))
     links.new(col_out, bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.15)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.55)
-    set_bsdf_input(bsdf, "Coat Weight", 0.25)
+    set_bsdf_input(bsdf, "Roughness", 0.16)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.50)
+    set_bsdf_input(bsdf, "Coat Weight", 0.22)
     return mat
 
 
 def _create_desk_marble() -> Any:
-    """电脑桌浅冷灰大理石纹台面（还原 IMG20261227133633 的斜向灰白石纹）。"""
+    """电脑桌浅冷灰大理石纹台面（还原 IMG20261227133633 斜向自然石纹）。"""
     mat, nodes, links, bsdf, _ = _reset_material("desk_marble_grey")
-    mapping = _add_object_mapping(nodes, links, scale=(2.2, 1.4, 2.2), location=(-1150, 0))
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1320, 0)
+    mapping = nodes.new(type="ShaderNodeMapping")
+    mapping.location = (-1120, 0)
+    mapping.inputs["Scale"].default_value = (2.4, 1.5, 2.4)
+    mapping.inputs["Rotation"].default_value = (0.0, 0.0, 0.42)
+    links.new(geom.outputs["Position"], mapping.inputs["Vector"])
 
     noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-740, 180)
-    noise.inputs["Scale"].default_value = 3.2
+    noise.inputs["Scale"].default_value = 3.4
     noise.inputs["Detail"].default_value = 10.0
-    noise.inputs["Roughness"].default_value = 0.68
-    noise.inputs["Distortion"].default_value = 2.4
+    noise.inputs["Roughness"].default_value = 0.66
+    noise.inputs["Distortion"].default_value = 2.6
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-400, 180)
-    ramp.color_ramp.elements[0].position = 0.28
-    ramp.color_ramp.elements[0].color = (0.28, 0.30, 0.31, 1.0)
-    elem_mid = ramp.color_ramp.elements.new(0.55)
+    ramp.color_ramp.elements[0].position = 0.30
+    ramp.color_ramp.elements[0].color = (0.28, 0.295, 0.305, 1.0)
+    elem_mid = ramp.color_ramp.elements.new(0.54)
     elem_mid.color = (0.48, 0.50, 0.51, 1.0)
     ramp.color_ramp.elements[2].position = 0.78
     ramp.color_ramp.elements[2].color = (0.68, 0.69, 0.70, 1.0)
@@ -540,9 +586,9 @@ def _create_desk_marble() -> Any:
     col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.25, factor=0.48, location=(100, 180))
     links.new(col_out, bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.22)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.50)
-    set_bsdf_input(bsdf, "Coat Weight", 0.18)
+    set_bsdf_input(bsdf, "Roughness", 0.24)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.45)
+    set_bsdf_input(bsdf, "Coat Weight", 0.14)
     return mat
 
 
@@ -550,33 +596,34 @@ def _create_fabric(
     name: str,
     color_a: Tuple[float, float, float, float],
     color_b: Tuple[float, float, float, float],
-    weave_scale: float = 55.0,
-    roughness: float = 0.84,
-    sheen: float = 0.32,
-    bump_strength: float = 0.10,
-    ao_dist: float = 0.30,
-    ao_factor: float = 0.52,
+    weave_scale: float = 130.0,
+    roughness: float = 0.90,
+    sheen: float = 0.42,
+    bump_strength: float = 0.14,
+    ao_dist: float = 0.28,
+    ao_factor: float = 0.58,
 ) -> Any:
-    """柔和室内织物材质（窗帘/床单/枕头/被子/沙发/布衣柜），带织纹与褶皱 AO。"""
+    """极低反光纯棉/绒布/遮光布室内织物材质（彻底杜绝塑料反光，强化褶皱 AO 与布面织纹）。"""
     mat, nodes, links, bsdf, _ = _reset_material(name)
-    mapping = _add_object_mapping(nodes, links, scale=(1.5, 1.5, 1.5), location=(-1150, 0))
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1240, 0)
 
     macro = nodes.new(type="ShaderNodeTexNoise")
     macro.location = (-760, 220)
-    macro.inputs["Scale"].default_value = 3.5
-    macro.inputs["Detail"].default_value = 5.0
-    links.new(mapping.outputs["Vector"], macro.inputs["Vector"])
+    macro.inputs["Scale"].default_value = 4.2
+    macro.inputs["Detail"].default_value = 6.0
+    links.new(geom.outputs["Position"], macro.inputs["Vector"])
 
     weave = nodes.new(type="ShaderNodeTexNoise")
     weave.location = (-760, -100)
     weave.inputs["Scale"].default_value = weave_scale
-    weave.inputs["Detail"].default_value = 6.0
-    weave.inputs["Roughness"].default_value = 0.75
-    links.new(mapping.outputs["Vector"], weave.inputs["Vector"])
+    weave.inputs["Detail"].default_value = 8.0
+    weave.inputs["Roughness"].default_value = 0.78
+    links.new(geom.outputs["Position"], weave.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-440, 220)
-    ramp.color_ramp.elements[0].position = 0.25
+    ramp.color_ramp.elements[0].position = 0.24
     ramp.color_ramp.elements[0].color = color_a
     ramp.color_ramp.elements[1].position = 0.80
     ramp.color_ramp.elements[1].color = color_b
@@ -587,13 +634,13 @@ def _create_fabric(
 
     set_bsdf_input(bsdf, "Roughness", roughness)
     set_bsdf_input(bsdf, "Sheen Weight", sheen)
-    set_bsdf_input(bsdf, "Sheen Roughness", 0.55)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.22)
+    set_bsdf_input(bsdf, "Sheen Roughness", 0.62)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.06)
 
     bump = nodes.new(type="ShaderNodeBump")
     bump.location = (200, -200)
     bump.inputs["Strength"].default_value = bump_strength
-    bump.inputs["Distance"].default_value = 0.004
+    bump.inputs["Distance"].default_value = 0.003
     links.new(weave.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
@@ -603,7 +650,7 @@ def _create_matte_cabinet(
     name: str,
     rgba: Tuple[float, float, float, float],
     roughness: float = 0.42,
-    specular: float = 0.36,
+    specular: float = 0.34,
     ao_factor: float = 0.45,
 ) -> Any:
     """柜门/木门/床架哑光烤漆与三聚氰胺板材质（带 AO 接缝暗影）。"""
@@ -634,7 +681,7 @@ def _create_metal(
 
 
 def _create_arch_glass() -> Any:
-    """建筑清玻：相机与反射可见微弱玻璃反光，但对阴影与透射光线透明，保证室内自然光无噪点透入。"""
+    """建筑清玻：相机可见微弱玻璃质感，对阴影和漫射天光完全透明无噪点。"""
     mat, nodes, links, bsdf, output = _reset_material("glass_window")
     set_bsdf_input(bsdf, "Base Color", (0.94, 0.97, 0.98, 1.0))
     set_bsdf_input(bsdf, "Roughness", 0.02)
@@ -664,19 +711,33 @@ def _create_arch_glass() -> Any:
 
 
 def _create_frosted_glass() -> Any:
-    """卫生间白色推拉门长虹/磨砂半透明玻璃。"""
     mat, _, _, bsdf, _ = _reset_material("glass_frosted")
     set_bsdf_input(bsdf, "Base Color", (0.72, 0.78, 0.79, 1.0))
-    set_bsdf_input(bsdf, "Roughness", 0.36)
+    set_bsdf_input(bsdf, "Roughness", 0.38)
     set_bsdf_input(bsdf, "Transmission Weight", 0.55)
     set_bsdf_input(bsdf, "IOR", 1.48)
     return mat
 
 
+def _create_smoked_glass() -> Any:
+    """炒锅玻璃盖与洗衣机半透茶黑上盖。"""
+    mat, _, _, bsdf, _ = _reset_material("glass_dark_smoke")
+    set_bsdf_input(bsdf, "Base Color", (0.04, 0.045, 0.05, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.08)
+    set_bsdf_input(bsdf, "Transmission Weight", 0.45)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.65)
+    return mat
+
+
 def _create_polka_mat() -> Any:
-    """卫生间门口红棕色白色波点地垫（还原 IMG20261227133511 / 133603）。"""
+    """卫生间门口红棕色白色波点地垫。"""
     mat, nodes, links, bsdf, _ = _reset_material("mat_polka_red")
-    mapping = _add_object_mapping(nodes, links, scale=(14.0, 14.0, 14.0), location=(-1100, 0))
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1260, 160)
+    mapping = nodes.new(type="ShaderNodeMapping")
+    mapping.location = (-1040, 160)
+    mapping.inputs["Scale"].default_value = (13.0, 13.0, 13.0)
+    links.new(geom.outputs["Position"], mapping.inputs["Vector"])
 
     vor = nodes.new(type="ShaderNodeTexVoronoi")
     vor.location = (-740, 160)
@@ -687,21 +748,20 @@ def _create_polka_mat() -> Any:
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-400, 160)
     ramp.color_ramp.elements[0].position = 0.16
-    ramp.color_ramp.elements[0].color = (0.78, 0.76, 0.72, 1.0)  # 米白圆点
+    ramp.color_ramp.elements[0].color = (0.78, 0.76, 0.72, 1.0)
     ramp.color_ramp.elements[1].position = 0.21
-    ramp.color_ramp.elements[1].color = (0.32, 0.075, 0.042, 1.0)  # 红棕色垫底
+    ramp.color_ramp.elements[1].color = (0.31, 0.072, 0.040, 1.0)
     links.new(vor.outputs["Distance"], ramp.inputs["Fac"])
 
-    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.20, factor=0.40, location=(100, 160))
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.20, factor=0.45, location=(100, 160))
     links.new(col_out, bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.90)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.18)
+    set_bsdf_input(bsdf, "Roughness", 0.92)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.08)
     return mat
 
 
-def _create_wood_warm_oak() -> Any:
-    """浅暖原木色（衣柜木拉手、过门压条、菜板木纹）。"""
-    mat, nodes, links, bsdf, _ = _reset_material("wood_warm_oak")
+def _create_wood_tone(name: str, col_dark: Tuple[float, float, float, float], col_light: Tuple[float, float, float, float], roughness: float = 0.50) -> Any:
+    mat, nodes, links, bsdf, _ = _reset_material(name)
     mapping = _add_object_mapping(nodes, links, scale=(6.0, 1.6, 1.6), location=(-1050, 0))
     noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-660, 140)
@@ -713,14 +773,14 @@ def _create_wood_warm_oak() -> Any:
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-340, 140)
     ramp.color_ramp.elements[0].position = 0.25
-    ramp.color_ramp.elements[0].color = (0.34, 0.20, 0.10, 1.0)
+    ramp.color_ramp.elements[0].color = col_dark
     ramp.color_ramp.elements[1].position = 0.80
-    ramp.color_ramp.elements[1].color = (0.56, 0.36, 0.19, 1.0)
+    ramp.color_ramp.elements[1].color = col_light
     links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
 
-    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.22, factor=0.40, location=(100, 140))
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.22, factor=0.42, location=(100, 140))
     links.new(col_out, bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.52)
+    set_bsdf_input(bsdf, "Roughness", roughness)
     return mat
 
 
@@ -739,7 +799,7 @@ def _create_emissive(
 
 
 def _create_laptop_screen(inputs_tex: Dict[str, Path]) -> Any:
-    """笔记本深色代码界面微光屏幕（若 inputs/ 含 screen_laptop.* 则自动载入实拍图）。"""
+    """笔记本深色代码 IDE 屏幕（按 (Y, Z) 映射生成清晰横向深色编辑器与侧边栏，无竖条纹；支持 inputs/screen_laptop.*）。"""
     mat, nodes, links, bsdf, _ = _reset_material("laptop_screen_glow")
     tex_path = inputs_tex.get("screen_laptop") or inputs_tex.get("detail_laptop")
     if tex_path is not None:
@@ -749,34 +809,79 @@ def _create_laptop_screen(inputs_tex: Dict[str, Path]) -> Any:
         links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         if bsdf.inputs.get("Emission Color") is not None:
             links.new(tex.outputs["Color"], bsdf.inputs["Emission Color"])
-        set_bsdf_input(bsdf, "Emission Strength", 1.3)
-        set_bsdf_input(bsdf, "Roughness", 0.08)
+        set_bsdf_input(bsdf, "Emission Strength", 1.2)
+        set_bsdf_input(bsdf, "Roughness", 0.10)
         return mat
 
-    # 程序化深灰暗色主题 IDE 界面纹理
-    mapping = _add_object_mapping(nodes, links, scale=(6.0, 10.0, 6.0), location=(-1050, 0))
-    brick = nodes.new(type="ShaderNodeTexBrick")
-    brick.location = (-660, 120)
-    brick.offset = 0.0
-    brick.inputs["Scale"].default_value = 2.4
-    brick.inputs["Mortar Size"].default_value = 0.04
-    brick.inputs["Brick Width"].default_value = 0.55
-    brick.inputs["Row Height"].default_value = 0.16
-    brick.inputs["Color1"].default_value = (0.045, 0.055, 0.075, 1.0)
-    brick.inputs["Color2"].default_value = (0.14, 0.17, 0.22, 1.0)
-    brick.inputs["Mortar"].default_value = (0.015, 0.018, 0.025, 1.0)
-    links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
+    # 使用世界坐标 (Y, Z) 构建自然横向深色编辑器 UI（顶部标题栏 + 左侧文件树 + 主代码区行块）
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1380, 120)
+    sep = nodes.new(type="ShaderNodeSeparateXYZ")
+    sep.location = (-1180, 120)
+    links.new(geom.outputs["Position"], sep.inputs["Vector"])
 
-    links.new(brick.outputs["Color"], bsdf.inputs["Base Color"])
+    # 将屏幕局部范围 Y ∈ [4.89, 5.21], Z ∈ [0.79, 0.99] 映射到 [0, 1]
+    mr_u = nodes.new(type="ShaderNodeMapRange")
+    mr_u.clamp = True
+    mr_u.location = (-960, 220)
+    mr_u.inputs["From Min"].default_value = 4.89
+    mr_u.inputs["From Max"].default_value = 5.21
+    mr_u.inputs["To Min"].default_value = 0.0
+    mr_u.inputs["To Max"].default_value = 1.0
+    links.new(sep.outputs["Y"], mr_u.inputs["Value"])
+
+    mr_v = nodes.new(type="ShaderNodeMapRange")
+    mr_v.clamp = True
+    mr_v.location = (-960, -20)
+    mr_v.inputs["From Min"].default_value = 0.79
+    mr_v.inputs["From Max"].default_value = 0.99
+    mr_v.inputs["To Min"].default_value = 0.0
+    mr_v.inputs["To Max"].default_value = 1.0
+    links.new(sep.outputs["Z"], mr_v.inputs["Value"])
+
+    comb = nodes.new(type="ShaderNodeCombineXYZ")
+    comb.location = (-740, 100)
+    links.new(mr_u.outputs["Result"], comb.inputs["X"])
+    links.new(mr_v.outputs["Result"], comb.inputs["Y"])
+
+    # 横向文本行纹（细长水平条块，模拟暗黑主题文档与聊天输出）
+    brick = nodes.new(type="ShaderNodeTexBrick")
+    brick.location = (-500, 140)
+    brick.offset = 0.35
+    brick.inputs["Scale"].default_value = 1.0
+    brick.inputs["Mortar Size"].default_value = 0.012
+    brick.inputs["Mortar Smooth"].default_value = 0.25
+    brick.inputs["Brick Width"].default_value = 0.22
+    brick.inputs["Row Height"].default_value = 0.036
+    brick.inputs["Color1"].default_value = (0.045, 0.052, 0.068, 1.0)
+    brick.inputs["Color2"].default_value = (0.15, 0.175, 0.22, 1.0)
+    brick.inputs["Mortar"].default_value = (0.016, 0.019, 0.026, 1.0)
+    links.new(comb.outputs["Vector"], brick.inputs["Vector"])
+
+    # 左侧暗色侧边栏遮罩 (U < 0.22)
+    sidebar_ramp = nodes.new(type="ShaderNodeValToRGB")
+    sidebar_ramp.location = (-500, -140)
+    sidebar_ramp.color_ramp.elements[0].position = 0.21
+    sidebar_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+    sidebar_ramp.color_ramp.elements[1].position = 0.23
+    sidebar_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+    links.new(mr_u.outputs["Result"], sidebar_ramp.inputs["Fac"])
+
+    _, mix_fac, ma, mb, ui_col = create_mix_color(nodes, "MIX", 0.5, location=(-180, 140))
+    links.new(sidebar_ramp.outputs["Color"], mix_fac)
+    ma.default_value = (0.022, 0.026, 0.034, 1.0)  # 左侧栏深灰蓝
+    links.new(brick.outputs["Color"], mb)
+
+    links.new(ui_col, bsdf.inputs["Base Color"])
     if bsdf.inputs.get("Emission Color") is not None:
-        links.new(brick.outputs["Color"], bsdf.inputs["Emission Color"])
-    set_bsdf_input(bsdf, "Emission Strength", 1.8)
-    set_bsdf_input(bsdf, "Roughness", 0.08)
+        links.new(ui_col, bsdf.inputs["Emission Color"])
+    set_bsdf_input(bsdf, "Emission Strength", 1.35)
+    set_bsdf_input(bsdf, "Roughness", 0.10)
     return mat
 
 
 def _create_kirby_mousepad(inputs_tex: Dict[str, Path]) -> Any:
-    """电脑桌卡比鼠标垫（暖米底色 + 粉色圆润卡比色块，支持 inputs/mousepad_kirby.* 覆盖）。"""
+    """电脑桌卡比鼠标垫（精确对齐世界坐标 (0.46, 5.42)，还原米底 + 粉色圆润卡比与深色文字条）。"""
     mat, nodes, links, bsdf, _ = _reset_material("mousepad_kirby")
     tex_path = inputs_tex.get("mousepad_kirby")
     if tex_path is not None:
@@ -784,58 +889,73 @@ def _create_kirby_mousepad(inputs_tex: Dict[str, Path]) -> Any:
         tex.location = (-400, 120)
         tex.image = _load_image(tex_path, "sRGB")
         links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        set_bsdf_input(bsdf, "Roughness", 0.78)
+        set_bsdf_input(bsdf, "Roughness", 0.84)
         return mat
 
-    tex_coord = nodes.new(type="ShaderNodeTexCoord")
-    tex_coord.location = (-1000, 120)
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1320, 120)
+    mapping = nodes.new(type="ShaderNodeMapping")
+    mapping.location = (-1080, 120)
+    # 先平移再缩放：使用 POINT 类型将 (0.45, 5.41, 0.74) 映射为球心 (0, 0, 0)
+    mapping.vector_type = "TEXTURE"
+    mapping.inputs["Location"].default_value = (0.44, 5.41, 0.74)
+    mapping.inputs["Scale"].default_value = (0.11, 0.12, 0.12)
+    links.new(geom.outputs["Position"], mapping.inputs["Vector"])
+
     grad = nodes.new(type="ShaderNodeTexGradient")
     grad.gradient_type = "SPHERICAL"
-    grad.location = (-680, 120)
-    mapping = nodes.new(type="ShaderNodeMapping")
-    mapping.location = (-840, 120)
-    mapping.inputs["Location"].default_value = (0.0, 0.0, 0.0)
-    mapping.inputs["Scale"].default_value = (1.6, 1.6, 1.6)
-    links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+    grad.location = (-780, 120)
     links.new(mapping.outputs["Vector"], grad.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-360, 120)
-    ramp.color_ramp.elements[0].position = 0.25
-    ramp.color_ramp.elements[0].color = (0.68, 0.61, 0.48, 1.0)  # 暖米底色
-    ramp.color_ramp.elements[1].position = 0.55
-    ramp.color_ramp.elements[1].color = (0.76, 0.42, 0.50, 1.0)  # 温柔卡比粉
+    ramp.location = (-440, 120)
+    ramp.color_ramp.elements[0].position = 0.24
+    ramp.color_ramp.elements[0].color = (0.70, 0.63, 0.50, 1.0)  # 暖米底色
+    ramp.color_ramp.elements[1].position = 0.32
+    ramp.color_ramp.elements[1].color = (0.78, 0.42, 0.52, 1.0)  # 粉色卡比主体
     links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
 
-    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.12, factor=0.35, location=(100, 120))
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.10, factor=0.35, location=(100, 120))
     links.new(col_out, bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.80)
+    set_bsdf_input(bsdf, "Roughness", 0.86)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.10)
     return mat
 
 
 def _create_exterior_city_building() -> Any:
-    """窗外对侧高层住宅外立面（暖灰米色建筑块，提供真实窗景纵深）。"""
+    """窗外对侧城市高层住宅外立面（(X, Z) 竖向映射，呈现真实多层阳窗格与暖灰建筑立面）。"""
     mat, nodes, links, bsdf, _ = _reset_material("exterior_building")
-    mapping = _add_object_mapping(nodes, links, scale=(0.45, 0.45, 0.45), location=(-1050, 0))
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (-1360, 140)
+    sep = nodes.new(type="ShaderNodeSeparateXYZ")
+    sep.location = (-1160, 140)
+    links.new(geom.outputs["Position"], sep.inputs["Vector"])
+
+    comb = nodes.new(type="ShaderNodeCombineXYZ")
+    comb.location = (-940, 140)
+    links.new(sep.outputs["X"], comb.inputs["X"])
+    links.new(sep.outputs["Z"], comb.inputs["Y"])
+
     brick = nodes.new(type="ShaderNodeTexBrick")
-    brick.location = (-660, 140)
+    brick.location = (-640, 160)
     brick.offset = 0.0
     brick.inputs["Scale"].default_value = 1.0
-    brick.inputs["Mortar Size"].default_value = 0.08
-    brick.inputs["Brick Width"].default_value = 0.85
-    brick.inputs["Row Height"].default_value = 0.65
-    brick.inputs["Color1"].default_value = (0.48, 0.45, 0.40, 1.0)  # 暖灰建筑墙体
-    brick.inputs["Color2"].default_value = (0.14, 0.17, 0.20, 1.0)  # 窗户暗玻璃
-    brick.inputs["Mortar"].default_value = (0.62, 0.59, 0.54, 1.0)  # 浅米楼层线条
-    links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
+    brick.inputs["Mortar Size"].default_value = 0.28
+    brick.inputs["Mortar Smooth"].default_value = 0.05
+    brick.inputs["Brick Width"].default_value = 1.65
+    brick.inputs["Row Height"].default_value = 1.45
+    brick.inputs["Color1"].default_value = (0.14, 0.16, 0.19, 1.0)  # 深色住宅玻璃窗
+    brick.inputs["Color2"].default_value = (0.28, 0.29, 0.30, 1.0)  # 百叶格栅/阳台
+    brick.inputs["Mortar"].default_value = (0.58, 0.54, 0.48, 1.0)  # 暖米灰外墙梁柱
+    links.new(comb.outputs["Vector"], brick.inputs["Vector"])
 
     links.new(brick.outputs["Color"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.72)
+    set_bsdf_input(bsdf, "Roughness", 0.76)
     return mat
 
 
 def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = None) -> Dict[str, Any]:
-    """构建并返回现代单身公寓完整写实材质字典（兼容 v2.1 build_scene.py 签名）。"""
+    """构建并返回现代单身公寓 v2 写实材质字典（兼容 v2.1 build_scene.py 签名）。"""
     cache = pbr_cache or {}
     inputs_tex = _discover_inputs_textures()
     if inputs_tex:
@@ -844,172 +964,183 @@ def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = Non
     mats: Dict[str, Any] = {
         # 1. 建筑主体
         "wall_white": _create_wall_white(cache),
-        "ceiling_oneway": _create_ceiling_oneway(),
+        "ceiling_oneway": _create_ceiling_oneway("ceiling_oneway", emissive_strength=0.0),
+        "ceiling_lamp_oneway": _create_ceiling_oneway("ceiling_lamp_oneway", emissive_strength=3.0),
         "floor_wood": _create_floor_wood(cache),
-        "baseboard_wood": _create_matte_cabinet("baseboard_wood", (0.36, 0.355, 0.345, 1.0), roughness=0.46),
+        "baseboard_wood": _create_matte_cabinet("baseboard_wood", (0.35, 0.345, 0.335, 1.0), roughness=0.50),
         "tile_marble_light": _create_tile_marble(
             "tile_marble_light",
-            base_light=(0.56, 0.57, 0.58, 1.0),
+            base_light=(0.55, 0.56, 0.57, 1.0),
             base_vein=(0.40, 0.415, 0.43, 1.0),
-            mortar_rgba=(0.30, 0.31, 0.32, 1.0),
-            tile_scale=(1.0, 1.0, 1.0),
-            rough_range=(0.14, 0.22),
+            mortar_rgba=(0.32, 0.33, 0.34, 1.0),
+            rough_range=(0.18, 0.28),
             brick_w=0.60,
             row_h=0.60,
+            vertical_wall=False,
+            coat_weight=0.16,
         ),
         "tile_wall_light": _create_tile_marble(
             "tile_wall_light",
             base_light=(0.60, 0.61, 0.62, 1.0),
             base_vein=(0.44, 0.455, 0.47, 1.0),
-            mortar_rgba=(0.34, 0.35, 0.36, 1.0),
-            tile_scale=(1.0, 1.0, 1.0),
-            rough_range=(0.16, 0.26),
+            mortar_rgba=(0.38, 0.39, 0.40, 1.0),
+            rough_range=(0.20, 0.30),
             brick_w=0.60,
-            row_h=0.35,
+            row_h=0.30,
+            vertical_wall=True,
+            coat_weight=0.14,
         ),
         "tile_slate_dark": _create_tile_marble(
             "tile_slate_dark",
-            base_light=(0.11, 0.118, 0.128, 1.0),
-            base_vein=(0.055, 0.060, 0.068, 1.0),
-            mortar_rgba=(0.04, 0.042, 0.046, 1.0),
-            tile_scale=(1.2, 1.2, 1.2),
-            rough_range=(0.28, 0.42),
+            base_light=(0.10, 0.108, 0.116, 1.0),
+            base_vein=(0.052, 0.058, 0.064, 1.0),
+            mortar_rgba=(0.038, 0.040, 0.044, 1.0),
+            rough_range=(0.44, 0.60),
             brick_w=0.45,
             row_h=0.45,
+            vertical_wall=False,
+            coat_weight=0.0,
         ),
-        "cabinet_dark_taupe": _create_matte_cabinet("cabinet_dark_taupe", (0.145, 0.128, 0.125, 1.0), roughness=0.44, ao_factor=0.52),
-        "cabinet_cream_white": _create_matte_cabinet("cabinet_cream_white", (0.76, 0.755, 0.725, 1.0), roughness=0.36, ao_factor=0.42),
+        "cabinet_dark_taupe": _create_matte_cabinet("cabinet_dark_taupe", (0.140, 0.125, 0.122, 1.0), roughness=0.46, ao_factor=0.54),
+        "cabinet_cream_white": _create_matte_cabinet("cabinet_cream_white", (0.75, 0.745, 0.715, 1.0), roughness=0.40, ao_factor=0.44),
         "countertop_quartz": _create_quartz_countertop(),
-        "wood_warm_oak": _create_wood_warm_oak(),
+        "wood_warm_oak": _create_wood_tone("wood_warm_oak", (0.34, 0.20, 0.10, 1.0), (0.56, 0.36, 0.19, 1.0), roughness=0.52),
+        "wood_dark_walnut": _create_wood_tone("wood_dark_walnut", (0.048, 0.042, 0.038, 1.0), (0.105, 0.092, 0.084, 1.0), roughness=0.48),
         # 2. 金属与玻璃
-        "metal_stainless": _create_metal("metal_stainless", (0.68, 0.69, 0.70, 1.0), metallic=0.92, roughness=0.24),
+        "metal_stainless": _create_metal("metal_stainless", (0.66, 0.67, 0.68, 1.0), metallic=0.92, roughness=0.26),
+        "sink_dark_stainless": _create_metal("sink_dark_stainless", (0.32, 0.33, 0.34, 1.0), metallic=0.88, roughness=0.34),
         "metal_chrome": _create_metal("metal_chrome", (0.82, 0.83, 0.84, 1.0), metallic=0.98, roughness=0.09),
-        "metal_dark_frame": _create_metal("metal_dark_frame", (0.045, 0.048, 0.054, 1.0), metallic=0.65, roughness=0.36),
+        "metal_dark_frame": _create_metal("metal_dark_frame", (0.042, 0.045, 0.050, 1.0), metallic=0.62, roughness=0.38),
         "metal_gold_trim": _create_metal("metal_gold_trim", (0.62, 0.47, 0.22, 1.0), metallic=0.90, roughness=0.28),
         "glass_window": _create_arch_glass(),
         "glass_frosted": _create_frosted_glass(),
-        "glass_black_appliance": _create_matte_cabinet("glass_black_appliance", (0.012, 0.013, 0.016, 1.0), roughness=0.07, specular=0.65, ao_factor=0.25),
+        "glass_dark_smoke": _create_smoked_glass(),
+        "glass_black_appliance": _create_matte_cabinet("glass_black_appliance", (0.012, 0.013, 0.016, 1.0), roughness=0.08, specular=0.62, ao_factor=0.25),
         "mirror_glass": _create_metal("mirror_glass", (0.88, 0.90, 0.90, 1.0), metallic=0.97, roughness=0.02),
-        # 3. 卧室软装与织物
+        # 3. 卧室软装与纯哑光织物（彻底去塑料反光）
         "curtain_steel_blue": _create_fabric(
             "curtain_steel_blue",
-            color_a=(0.085, 0.245, 0.365, 1.0),
-            color_b=(0.145, 0.355, 0.495, 1.0),
-            weave_scale=65.0,
-            roughness=0.86,
-            sheen=0.38,
-            ao_dist=0.35,
-            ao_factor=0.55,
+            color_a=(0.082, 0.235, 0.355, 1.0),
+            color_b=(0.140, 0.345, 0.485, 1.0),
+            weave_scale=120.0,
+            roughness=0.92,
+            sheen=0.45,
+            ao_dist=0.34,
+            ao_factor=0.58,
         ),
         "bedsheet_slate_blue": _create_fabric(
             "bedsheet_slate_blue",
-            color_a=(0.115, 0.178, 0.255, 1.0),
-            color_b=(0.175, 0.255, 0.345, 1.0),
-            weave_scale=85.0,
-            roughness=0.80,
-            sheen=0.28,
-            ao_dist=0.28,
-            ao_factor=0.52,
+            color_a=(0.110, 0.172, 0.248, 1.0),
+            color_b=(0.165, 0.242, 0.332, 1.0),
+            weave_scale=160.0,
+            roughness=0.90,
+            sheen=0.36,
+            bump_strength=0.12,
+            ao_dist=0.26,
+            ao_factor=0.58,
         ),
         "pillow_charcoal_grey": _create_fabric(
             "pillow_charcoal_grey",
-            color_a=(0.085, 0.105, 0.135, 1.0),
-            color_b=(0.135, 0.160, 0.195, 1.0),
-            weave_scale=90.0,
-            roughness=0.84,
-            sheen=0.25,
+            color_a=(0.082, 0.100, 0.130, 1.0),
+            color_b=(0.128, 0.152, 0.188, 1.0),
+            weave_scale=150.0,
+            roughness=0.92,
+            sheen=0.34,
         ),
         "cushion_cream_tufted": _create_fabric(
             "cushion_cream_tufted",
-            color_a=(0.66, 0.60, 0.46, 1.0),
-            color_b=(0.78, 0.73, 0.59, 1.0),
-            weave_scale=70.0,
-            roughness=0.88,
-            sheen=0.35,
+            color_a=(0.64, 0.58, 0.44, 1.0),
+            color_b=(0.76, 0.71, 0.57, 1.0),
+            weave_scale=130.0,
+            roughness=0.93,
+            sheen=0.42,
             ao_dist=0.22,
-            ao_factor=0.55,
+            ao_factor=0.60,
         ),
         "duvet_cream_white": _create_fabric(
             "duvet_cream_white",
-            color_a=(0.68, 0.66, 0.61, 1.0),
-            color_b=(0.79, 0.77, 0.72, 1.0),
-            weave_scale=60.0,
-            roughness=0.88,
-            sheen=0.30,
-            ao_dist=0.28,
-            ao_factor=0.50,
+            color_a=(0.67, 0.65, 0.60, 1.0),
+            color_b=(0.77, 0.75, 0.70, 1.0),
+            weave_scale=140.0,
+            roughness=0.93,
+            sheen=0.38,
+            ao_dist=0.26,
+            ao_factor=0.56,
         ),
         "blanket_sky_fleece": _create_fabric(
             "blanket_sky_fleece",
-            color_a=(0.16, 0.30, 0.43, 1.0),
-            color_b=(0.26, 0.42, 0.55, 1.0),
-            weave_scale=42.0,
-            roughness=0.92,
-            sheen=0.45,
-            bump_strength=0.18,
+            color_a=(0.155, 0.295, 0.420, 1.0),
+            color_b=(0.245, 0.405, 0.535, 1.0),
+            weave_scale=95.0,
+            roughness=0.95,
+            sheen=0.52,
+            bump_strength=0.22,
+            ao_dist=0.26,
+            ao_factor=0.58,
         ),
         "wardrobe_navy_fabric": _create_fabric(
             "wardrobe_navy_fabric",
-            color_a=(0.032, 0.068, 0.135, 1.0),
-            color_b=(0.055, 0.105, 0.190, 1.0),
-            weave_scale=75.0,
-            roughness=0.88,
-            sheen=0.22,
+            color_a=(0.032, 0.068, 0.132, 1.0),
+            color_b=(0.052, 0.102, 0.185, 1.0),
+            weave_scale=130.0,
+            roughness=0.92,
+            sheen=0.26,
         ),
         "sofa_dark_grey": _create_fabric(
             "sofa_dark_grey",
-            color_a=(0.055, 0.058, 0.065, 1.0),
-            color_b=(0.095, 0.100, 0.110, 1.0),
-            weave_scale=48.0,
-            roughness=0.90,
-            sheen=0.26,
+            color_a=(0.052, 0.056, 0.062, 1.0),
+            color_b=(0.090, 0.095, 0.105, 1.0),
+            weave_scale=90.0,
+            roughness=0.93,
+            sheen=0.30,
         ),
         "clothes_black": _create_fabric(
             "clothes_black",
             color_a=(0.022, 0.023, 0.026, 1.0),
-            color_b=(0.042, 0.044, 0.048, 1.0),
-            weave_scale=70.0,
-            roughness=0.90,
-            sheen=0.20,
+            color_b=(0.040, 0.042, 0.046, 1.0),
+            weave_scale=130.0,
+            roughness=0.94,
+            sheen=0.24,
         ),
         "mat_polka_red": _create_polka_mat(),
         "towel_mustard_yellow": _create_fabric(
             "towel_mustard_yellow",
-            color_a=(0.64, 0.42, 0.035, 1.0),
-            color_b=(0.76, 0.54, 0.060, 1.0),
-            weave_scale=38.0,
-            roughness=0.94,
-            bump_strength=0.20,
+            color_a=(0.64, 0.42, 0.032, 1.0),
+            color_b=(0.76, 0.54, 0.055, 1.0),
+            weave_scale=80.0,
+            roughness=0.96,
+            bump_strength=0.24,
         ),
         # 4. 书桌、家电与摆件
         "desk_marble_grey": _create_desk_marble(),
-        "laptop_dark_aluminum": _create_metal("laptop_dark_aluminum", (0.14, 0.15, 0.165, 1.0), metallic=0.72, roughness=0.30),
+        "laptop_dark_aluminum": _create_metal("laptop_dark_aluminum", (0.14, 0.15, 0.165, 1.0), metallic=0.74, roughness=0.32),
         "laptop_screen_glow": _create_laptop_screen(inputs_tex),
         "mousepad_kirby": _create_kirby_mousepad(inputs_tex),
-        "plastic_white_appliance": _create_matte_cabinet("plastic_white_appliance", (0.76, 0.765, 0.77, 1.0), roughness=0.24, specular=0.45, ao_factor=0.32),
+        "plastic_white_appliance": _create_matte_cabinet("plastic_white_appliance", (0.76, 0.765, 0.77, 1.0), roughness=0.26, specular=0.42, ao_factor=0.35),
         "ceramic_white": _create_matte_cabinet("ceramic_white", (0.80, 0.805, 0.81, 1.0), roughness=0.10, specular=0.58, ao_factor=0.30),
         "fridge_brushed_silver": _create_metal("fridge_brushed_silver", (0.36, 0.375, 0.39, 1.0), metallic=0.78, roughness=0.34),
-        "plastic_blue": _create_matte_cabinet("plastic_blue", (0.045, 0.165, 0.46, 1.0), roughness=0.36, ao_factor=0.38),
-        "plastic_beige": _create_matte_cabinet("plastic_beige", (0.62, 0.56, 0.44, 1.0), roughness=0.42, ao_factor=0.42),
-        "figure_pink_pastel": _create_matte_cabinet("figure_pink_pastel", (0.78, 0.42, 0.54, 1.0), roughness=0.34, ao_factor=0.35),
-        "figure_skin_ivory": _create_matte_cabinet("figure_skin_ivory", (0.80, 0.68, 0.62, 1.0), roughness=0.40, ao_factor=0.32),
-        "cardboard_kraft": _create_matte_cabinet("cardboard_kraft", (0.38, 0.25, 0.14, 1.0), roughness=0.88, specular=0.18, ao_factor=0.48),
-        "carton_red": _create_matte_cabinet("carton_red", (0.48, 0.085, 0.065, 1.0), roughness=0.58, ao_factor=0.42),
+        "plastic_blue": _create_matte_cabinet("plastic_blue", (0.045, 0.165, 0.46, 1.0), roughness=0.38, ao_factor=0.40),
+        "plastic_beige": _create_matte_cabinet("plastic_beige", (0.62, 0.56, 0.44, 1.0), roughness=0.44, ao_factor=0.44),
+        "figure_pink_pastel": _create_matte_cabinet("figure_pink_pastel", (0.78, 0.42, 0.54, 1.0), roughness=0.36, ao_factor=0.36),
+        "anime_accent_magenta": _create_matte_cabinet("anime_accent_magenta", (0.66, 0.18, 0.36, 1.0), roughness=0.36, ao_factor=0.36),
+        "figure_skin_ivory": _create_matte_cabinet("figure_skin_ivory", (0.80, 0.68, 0.62, 1.0), roughness=0.42, ao_factor=0.32),
+        "cardboard_kraft": _create_matte_cabinet("cardboard_kraft", (0.38, 0.25, 0.14, 1.0), roughness=0.90, specular=0.12, ao_factor=0.50),
+        "carton_red": _create_matte_cabinet("carton_red", (0.48, 0.085, 0.065, 1.0), roughness=0.60, ao_factor=0.44),
         "bottle_amber": _create_matte_cabinet("bottle_amber", (0.58, 0.30, 0.04, 1.0), roughness=0.16, specular=0.55, ao_factor=0.30),
-        "bottle_pink": _create_matte_cabinet("bottle_pink", (0.72, 0.34, 0.44, 1.0), roughness=0.32, ao_factor=0.35),
-        "bottle_green_pack": _create_matte_cabinet("bottle_green_pack", (0.08, 0.38, 0.18, 1.0), roughness=0.30, ao_factor=0.35),
+        "bottle_pink": _create_matte_cabinet("bottle_pink", (0.72, 0.34, 0.44, 1.0), roughness=0.34, ao_factor=0.36),
+        "bottle_green_pack": _create_matte_cabinet("bottle_green_pack", (0.08, 0.38, 0.18, 1.0), roughness=0.32, ao_factor=0.36),
         "suitcase_black_fabric": _create_fabric(
             "suitcase_black_fabric",
             color_a=(0.028, 0.030, 0.035, 1.0),
-            color_b=(0.052, 0.055, 0.062, 1.0),
-            weave_scale=85.0,
-            roughness=0.78,
+            color_b=(0.050, 0.054, 0.060, 1.0),
+            weave_scale=120.0,
+            roughness=0.84,
             sheen=0.18,
         ),
-        "light_emissive_cool": _create_emissive("light_emissive_cool", (0.94, 0.96, 1.0, 1.0), strength=3.2),
+        "light_emissive_cool": _create_emissive("light_emissive_cool", (0.94, 0.96, 1.0, 1.0), strength=3.0),
         "display_led_glow": _create_emissive("display_led_glow", (0.85, 0.95, 1.0, 1.0), strength=2.6, base_rgba=(0.05, 0.06, 0.07, 1.0)),
         "exterior_building": _create_exterior_city_building(),
     }
 
-    print(f"[materials] my_bedroom 材质库构建完成（共 {len(mats)} 个写实材质，Poly Haven 缓存命中={len(cache)}）")
+    print(f"[materials] my_bedroom v2 精修材质库构建完成（共 {len(mats)} 个写实材质，Poly Haven 缓存命中={len(cache)}）")
     return mats
