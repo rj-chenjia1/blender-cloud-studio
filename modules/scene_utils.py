@@ -219,6 +219,12 @@ def configure_cycles_render(
 
     # 自动检测并启用 Cycles GPU
     cycles_addon = bpy.context.preferences.addons.get("cycles")
+    if cycles_addon is None:
+        try:
+            bpy.ops.preferences.addon_enable(module="cycles")
+            cycles_addon = bpy.context.preferences.addons.get("cycles")
+        except Exception:
+            cycles_addon = None
     backend: Optional[str] = None
     gpu_names: List[str] = []
     if cycles_addon is not None:

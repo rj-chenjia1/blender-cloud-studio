@@ -1,7 +1,7 @@
 """Blender 4.2 程序化材质库（白墙、青石、旧木、黛瓦、陶土、古铜、水面）。
 
 严格遵守 Blender 4.2 LTS 节点规范：
-- 禁止使用 ShaderNodeMusgraveTexture（统一使用 ShaderNodeNoiseTexture）；
+- 禁止使用 ShaderNodeMusgraveTexture（统一使用 ShaderNodeTexNoise）；
 - 禁止使用 ShaderNodeMixRGB（统一使用 ShaderNodeMix + data_type='RGBA'，并按 socket type 选取）；
 - Principled BSDF 仅通过 set_bsdf_input 安全赋值 4.2 合法接口名。
 """
@@ -86,14 +86,14 @@ def _create_white_wall() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("white_wall")
     mapping = _add_object_mapping(nodes, links, scale=(0.9, 0.9, 0.9), location=(-1050, 0))
 
-    noise_macro = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_macro = nodes.new(type="ShaderNodeTexNoise")
     noise_macro.location = (-600, 220)
     noise_macro.inputs["Scale"].default_value = 1.6
     noise_macro.inputs["Detail"].default_value = 6.0
     noise_macro.inputs["Roughness"].default_value = 0.65
     links.new(mapping.outputs["Vector"], noise_macro.inputs["Vector"])
 
-    noise_fine = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_fine = nodes.new(type="ShaderNodeTexNoise")
     noise_fine.location = (-600, -120)
     noise_fine.inputs["Scale"].default_value = 26.0
     noise_fine.inputs["Detail"].default_value = 8.0
@@ -139,7 +139,7 @@ def _create_bluestone() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("bluestone")
     mapping = _add_object_mapping(nodes, links, scale=(1.0, 1.0, 1.0), location=(-1150, 0))
 
-    noise_warp = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_warp = nodes.new(type="ShaderNodeTexNoise")
     noise_warp.location = (-860, -180)
     noise_warp.inputs["Scale"].default_value = 6.5
     noise_warp.inputs["Detail"].default_value = 6.0
@@ -165,7 +165,7 @@ def _create_bluestone() -> Any:
     brick.inputs["Mortar"].default_value = (0.11, 0.12, 0.11, 1.0)
     links.new(vec_out, brick.inputs["Vector"])
 
-    noise_stain = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_stain = nodes.new(type="ShaderNodeTexNoise")
     noise_stain.location = (-420, -180)
     noise_stain.inputs["Scale"].default_value = 3.2
     noise_stain.inputs["Detail"].default_value = 7.0
@@ -177,7 +177,7 @@ def _create_bluestone() -> Any:
     stain_ramp.color_ramp.elements[0].position = 0.3
     stain_ramp.color_ramp.elements[0].color = (0.68, 0.72, 0.69, 1.0)
     stain_ramp.color_ramp.elements[1].position = 0.75
-    stain_ramp.color_ramp.elements[1].color = (1.05, 1.04, 1.00, 1.0)
+    stain_ramp.color_ramp.elements[1].color = (1.0, 0.99, 0.96, 1.0)
     links.new(noise_stain.outputs["Fac"], stain_ramp.inputs["Fac"])
 
     _, _, mix_a, mix_b, mix_out = create_mix_color(nodes, "MULTIPLY", 0.72, location=(100, 140))
@@ -218,7 +218,7 @@ def _create_old_wood() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("old_wood")
     mapping = _add_object_mapping(nodes, links, scale=(10.0, 2.2, 1.4), location=(-1050, 0))
 
-    noise_grain = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_grain = nodes.new(type="ShaderNodeTexNoise")
     noise_grain.location = (-600, 160)
     noise_grain.inputs["Scale"].default_value = 4.2
     noise_grain.inputs["Detail"].default_value = 10.0
@@ -262,7 +262,7 @@ def _create_dark_tile() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("dark_tile")
     mapping = _add_object_mapping(nodes, links, scale=(2.5, 2.5, 2.5), location=(-1050, 0))
 
-    noise = nodes.new(type="ShaderNodeNoiseTexture")
+    noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-600, 140)
     noise.inputs["Scale"].default_value = 4.8
     noise.inputs["Detail"].default_value = 7.0
@@ -305,14 +305,14 @@ def _create_terracotta() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("terracotta")
     mapping = _add_object_mapping(nodes, links, scale=(2.2, 2.2, 2.2), location=(-1050, 0))
 
-    noise_macro = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_macro = nodes.new(type="ShaderNodeTexNoise")
     noise_macro.location = (-600, 180)
     noise_macro.inputs["Scale"].default_value = 3.6
     noise_macro.inputs["Detail"].default_value = 6.0
     noise_macro.inputs["Roughness"].default_value = 0.66
     links.new(mapping.outputs["Vector"], noise_macro.inputs["Vector"])
 
-    noise_grit = nodes.new(type="ShaderNodeNoiseTexture")
+    noise_grit = nodes.new(type="ShaderNodeTexNoise")
     noise_grit.location = (-600, -120)
     noise_grit.inputs["Scale"].default_value = 38.0
     noise_grit.inputs["Detail"].default_value = 9.0
@@ -364,7 +364,7 @@ def _create_still_water() -> Any:
     mat, nodes, links, bsdf, _ = _reset_material("still_water")
     mapping = _add_object_mapping(nodes, links, scale=(4.0, 4.0, 4.0), location=(-950, -140))
 
-    noise = nodes.new(type="ShaderNodeNoiseTexture")
+    noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-480, -140)
     noise.inputs["Scale"].default_value = 6.5
     noise.inputs["Detail"].default_value = 3.0
