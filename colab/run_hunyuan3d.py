@@ -634,8 +634,9 @@ def _stage_delight(args: argparse.Namespace, hy3d_dir: Path, inputs_dir: Path) -
 
 
 def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
-    """删除 7GB FP32 unet .bin，并将 vae/text_encoder 小 .bin 转为 safetensors，确保 diffusers 全程零拷贝 mmap。"""
+    """删除 7GB FP32 unet .bin，并将 vae/text_encoder 小 .bin 转为带 format=pt 元数据的 safetensors。"""
     import torch
+    from safetensors import safe_open
     from safetensors.torch import save_file
 
     # 1. 若本地缓存已有 7GB FP32 unet .bin 且同目录存在 3.5GB .safetensors，直接移除 .bin 防误加载
@@ -648,14 +649,24 @@ def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
         except OSError:
             pass
 
-    # 2. 转换 vae 与 text_encoder 的小 .bin 为 fp16 safetensors（避免 diffusers 全局回退到 use_safetensors=False）
+    # 2. 转换 vae 与 text_encoder 的小 .bin 为 fp16 safetensors（附带 metadata={"format": "pt"} 兼容 transformers）
     conversions = [
         (mv_dir / "vae" / "diffusion_pytorch_model.bin", mv_dir / "vae" / "diffusion_pytorch_model.safetensors"),
         (mv_dir / "text_encoder" / "pytorch_model.bin", mv_dir / "text_encoder" / "model.safetensors"),
     ]
     for bin_p, safe_p in conversions:
-        if bin_p.exists() and not safe_p.exists():
-            print(f"[hy3d] 转换 {bin_p.parent.name}/{bin_p.name} -> {safe_p.name} (fp16 safetensors)...", flush=True)
+        if not bin_p.exists():
+            continue
+        need_convert = not safe_p.exists()
+        if not need_convert:
+            try:
+                with safe_open(str(safe_p), framework="pt") as sf:
+                    if (sf.metadata() or {}).get("format") != "pt":
+                        need_convert = True
+            except Exception:
+                need_convert = True
+        if need_convert:
+            print(f"[hy3d] 转换 {bin_p.parent.name}/{bin_p.name} -> {safe_p.name} (fp16 safetensors, format=pt)...", flush=True)
             sd = torch.load(str(bin_p), map_location="cpu", weights_only=False)
             clean_sd = {}
             for k, v in sd.items():
@@ -664,7 +675,7 @@ def _ensure_safetensors_in_paint_dir(mv_dir: Path) -> None:
                     if t.is_floating_point():
                         t = t.to(torch.float16)
                     clean_sd[k] = t.clone()
-            save_file(clean_sd, str(safe_p))
+            save_file(clean_sd, str(safe_p), metadata={"format": "pt"})
             del sd, clean_sd
             gc.collect()
 
@@ -713,16 +724,13 @@ def _stage_paint(
             self.models["delight_model"] = lambda img: img
             self.models["multiview_model"] = Multiview_Diffusion_Net(self.config)
             pipe = self.models["multiview_model"].pipeline
-            if torch.cuda.is_available():
-                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-                if vram_gb < 18.0:
-                    try:
-                        pipe.enable_attention_slicing()
-                        if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
-                            pipe.vae.enable_slicing()
-                        print(f"[hy3d] 检测到 {vram_gb:.1f}GB 显存，已开启 attention/VAE slicing 省显存", flush=True)
-                    except Exception:
-                        pass
+            # 注意：严禁调用 pipe.enable_attention_slicing()，会覆盖 UNet2p5DConditionModel 的跨视角注意力！
+            # 仅开启 VAE slicing 降低解码显存峰值。
+            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+                try:
+                    pipe.vae.enable_slicing()
+                except Exception:
+                    pass
 
     t_paint = time.time()
     print(f"[hy3d] 下载/加载 Multiview Paint ({args.paint_subfolder})（跳过 7GB 冗余 unet .bin）...", flush=True)
