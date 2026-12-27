@@ -1,6 +1,6 @@
-"""入口 3（v2.0）：Cycles 光照烘焙 -> 导出 KHR_materials_unlit GLB -> 生成零 CORS 单文件 WebGL 漫游网页。
+"""入口 3（v2.1）：Cycles 光照烘焙 -> 导出 KHR_materials_unlit GLB -> 生成零 CORS 单文件 WebGL 漫游网页。
 
-注意：本脚本只读加载 world.blend 在内存中合并烘焙，绝不覆盖原始 world.blend。
+注意：本脚本只读加载项目 world.blend 在内存中合并烘焙，绝不覆盖原始 world.blend。
 """
 
 from __future__ import annotations
@@ -27,20 +27,19 @@ from modules.scene_utils import (
     ensure_repo_in_sys_path,
     get_active_preset,
     get_drive_paths,
+    get_project_name,
     load_config,
     parse_blender_script_args,
 )
 
 
 def _blender_to_gltf_pos(vec: Tuple[float, float, float]) -> List[float]:
-    """Blender Z-up (x, y, z) -> glTF/Three.js Y-up (x, z, -y)。"""
     return [round(float(vec[0]), 4), round(float(vec[2]), 4), round(float(-vec[1]), 4)]
 
 
 def _build_camera_presets_json() -> List[Dict[str, Any]]:
     presets: List[Dict[str, Any]] = []
     for spec in CAMERA_SPECS:
-        # Blender 默认水平传感器 36mm 计算垂直 FOV（按 16:9 画面换算）
         sensor_w = float(spec.get("sensor_width", 36.0))
         lens = float(spec.get("lens", 35.0))
         hfov = 2.0 * math.atan((sensor_w * 0.5) / lens)
@@ -58,7 +57,6 @@ def _build_camera_presets_json() -> List[Dict[str, Any]]:
 
 
 def _render_viewer_html(presets: List[Dict[str, Any]], glb_base64: Optional[str]) -> str:
-    """生成基于 Three.js 0.169 ES Module 的交互式 WebGL 漫游页面。"""
     presets_json = json.dumps(presets, ensure_ascii=False)
     if glb_base64 is not None:
         source_mode = "inline"
@@ -134,13 +132,12 @@ def _render_viewer_html(presets: List[Dict[str, Any]], glb_base64: Optional[str]
     helpToggle.addEventListener("click", () => helpContent.classList.toggle("collapsed"));
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x9cb4c8);
+    scene.background = new THREE.Color(0x90a8be);
 
     const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.08, 200);
     const renderer = new THREE.WebGLRenderer({{ antialias: true }});
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
-    // 烘焙贴图已含 AgX 色调映射，禁止浏览器二次 ToneMapping 导致发灰或偏色
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping;
     wrap.appendChild(renderer.domElement);
@@ -270,7 +267,6 @@ def _render_viewer_html(presets: List[Dict[str, Any]], glb_base64: Optional[str]
 
 
 def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: Tuple[str, ...]) -> Any:
-    """将指定集合中的可见 MESH 脱离父级、转单用户并合并为一个网格对象。"""
     import bpy
 
     col = bpy.data.collections.get(col_name)
@@ -288,7 +284,6 @@ def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: T
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objs:
-        # 脱离父级并保留世界坐标变换
         world_mat = obj.matrix_world.copy()
         obj.parent = None
         obj.matrix_world = world_mat
@@ -306,7 +301,6 @@ def _join_collection_meshes(col_name: str, target_name: str, exclude_keywords: T
 
 
 def _fallback_box_atlas_uv(obj: Any) -> None:
-    """无 UI 上下文时的纯 Python 回退：按面数网格分格展开无重叠 BakeUV。"""
     import bmesh
 
     mesh = obj.data
@@ -340,11 +334,9 @@ def _fallback_box_atlas_uv(obj: Any) -> None:
 
 
 def _create_bake_uv(obj: Any) -> None:
-    """创建不重叠的 BakeUV 展开（优先 smart_project，失败自动回退盒式分格图集）。"""
     import bpy
 
     mesh = obj.data
-    # 清空多余旧 UV 层以免干扰烘焙输出，统一用单一 BakeUV
     while len(mesh.uv_layers) > 0:
         mesh.uv_layers.remove(mesh.uv_layers[0])
     uv = mesh.uv_layers.new(name="BakeUV")
@@ -379,7 +371,6 @@ def _create_bake_uv(obj: Any) -> None:
 
 
 def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, samples: int) -> None:
-    """对单个合并网格执行 COMBINED 光照烘焙并保存带 AgX 色调映射的 JPEG。"""
     import bpy
 
     img = bpy.data.images.new(
@@ -423,7 +414,6 @@ def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, 
     bpy.ops.object.bake(type="COMBINED", margin=6, use_clear=True)
     print(f"[export_web] 烘焙完成 {obj.name} | 耗时={time.time() - t0:.2f}s")
 
-    # 保存带 AgX 色调映射的 sRGB JPEG
     orig_fmt = scene.render.image_settings.file_format
     orig_qual = scene.render.image_settings.quality
     scene.render.image_settings.file_format = "JPEG"
@@ -438,7 +428,6 @@ def _bake_object_combined(scene: Any, obj: Any, out_jpg: Path, resolution: int, 
 
 
 def _apply_unlit_baked_material(obj: Any, jpg_path: Path, mat_name: str) -> None:
-    """使用 ShaderNodeBackground 输出驱动 Blender 4.2 glTF 导出 KHR_materials_unlit。"""
     import bpy
 
     mat = bpy.data.materials.new(name=mat_name)
@@ -467,6 +456,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="烘焙 Cycles 光照并导出 GLB + 单文件 WebGL 漫游网页")
     parser.add_argument("--config", default=None, help="自定义 config.json 路径")
     parser.add_argument("--drive-root", default=None, help="覆盖 Google Drive 根目录")
+    parser.add_argument("--project", default=None, help="覆盖项目名称（projects/<project>）")
     parser.add_argument("--mode", default=None, help="覆盖渲染预设模式 (preview/final)")
     parser.add_argument("--sync-lighting", action="store_true", help="烘焙前同步刷新 lighting.py")
     parser.add_argument("--allow-cpu", action="store_true", help="无 GPU 时允许回退 CPU 烘焙")
@@ -479,12 +469,13 @@ def main() -> None:
     repo_root = ensure_repo_in_sys_path(__file__)
     args = _parse_args()
     config = load_config(args.config, repo_root=repo_root)
+    project_name = get_project_name(config, project_override=args.project)
     mode, preset = get_active_preset(config, mode_override=args.mode)
-    paths = get_drive_paths(config, drive_root_override=args.drive_root)
+    paths = get_drive_paths(config, drive_root_override=args.drive_root, project_override=project_name)
     world_blend = paths["world_blend"]
 
     if not world_blend.is_file():
-        raise FileNotFoundError(f"未找到工程文件: {world_blend}")
+        raise FileNotFoundError(f"未找到项目 '{project_name}' 的工程文件: {world_blend}")
 
     ensure_dir(paths["web"])
     bpy.ops.wm.open_mainfile(filepath=str(world_blend))
@@ -499,9 +490,8 @@ def main() -> None:
     bake_samples = int(preset.get("bake_samples", 32))
 
     device_info = configure_cycles_render(scene, preset, allow_cpu=args.allow_cpu, require_gpu=True)
-    print(f"[export_web] 启动烘焙导出 | mode={mode} | bake={bake_res}px/{bake_samples}spp | device={device_info['backend']}")
+    print(f"[export_web] project={project_name} | mode={mode} | bake={bake_res}px/{bake_samples}spp | device={device_info['backend']}")
 
-    # 1. 在内存中合并建筑与道具（保留 Tree_Shadow_Caster 投射树影，不改动 world.blend）
     t_total = time.time()
     arch_obj = _join_collection_meshes("Architecture", "Courtyard_Architecture_Baked", ("Shadow_Caster",))
     props_obj = _join_collection_meshes("Props", "Courtyard_Props_Baked", ("Shadow_Caster",))
@@ -509,17 +499,13 @@ def main() -> None:
     if not bake_targets:
         raise RuntimeError("未找到可烘焙的 Architecture/Props 网格对象")
 
-    # 2. 先展开 BakeUV 并完成全部烘焙（避免先换 Unlit 材质造成互照误差）
     for obj, _ in bake_targets:
         _create_bake_uv(obj)
     for obj, jpg_path in bake_targets:
         _bake_object_combined(scene, obj, jpg_path, bake_res, bake_samples)
-
-    # 3. 全部烘焙完成后，统一替换为 KHR_materials_unlit 材质
     for obj, jpg_path in bake_targets:
         _apply_unlit_baked_material(obj, jpg_path, f"Mat_Unlit_{obj.name}")
 
-    # 4. 仅导出这两个烘焙网格为单文件 GLB
     bpy.ops.object.select_all(action="DESELECT")
     for obj, _ in bake_targets:
         obj.select_set(True)
@@ -535,7 +521,6 @@ def main() -> None:
     if not scene_glb.is_file() or scene_glb.stat().st_size == 0:
         raise RuntimeError(f"导出 GLB 失败或文件为空: {scene_glb}")
 
-    # 5. 生成外链版 index.html 与内嵌 Base64 零 CORS 单文件版 viewer_standalone.html
     cam_presets = _build_camera_presets_json()
     index_html = paths["viewer_index"]
     index_html.write_text(_render_viewer_html(cam_presets, glb_base64=None), encoding="utf-8")
@@ -544,7 +529,6 @@ def main() -> None:
     standalone_html = paths["viewer_standalone"]
     standalone_html.write_text(_render_viewer_html(cam_presets, glb_base64=glb_b64), encoding="utf-8")
 
-    # 清理中间 JPEG 文件，保持 Drive web/ 目录整洁
     for _, jpg_path in bake_targets:
         try:
             jpg_path.unlink()
@@ -553,6 +537,7 @@ def main() -> None:
 
     elapsed_total = time.time() - t_total
     web_manifest = {
+        "project": project_name,
         "mode": mode,
         "bake_resolution": bake_res,
         "bake_samples": bake_samples,

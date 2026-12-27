@@ -1,4 +1,4 @@
-"""空间布局自动质检模块（AHA-3D 风格确定性检查：贴地误差 + 穿墙检测）。"""
+"""空间布局自动质检模块（v2.1）：跳过细碎装饰物，精准检测悬空/深陷与穿墙。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Tuple
 
 
 def _world_aabb(obj: Any) -> Tuple[List[float], List[float]]:
-    """计算对象在世界坐标系下的轴对齐包围盒 (min_xyz, max_xyz)。"""
     import mathutils
 
     corners = [obj.matrix_world @ mathutils.Vector(c) for c in obj.bound_box]
@@ -26,7 +25,6 @@ def _aabb_overlap(
     b_max: List[float],
     tol: float = 0.005,
 ) -> Tuple[bool, float]:
-    """判定两个 AABB 是否存在超过容差的重叠，并返回最小穿透轴深度（米）。"""
     ox = min(a_max[0], b_max[0]) - max(a_min[0], b_min[0])
     oy = min(a_max[1], b_max[1]) - max(a_min[1], b_min[1])
     oz = min(a_max[2], b_max[2]) - max(a_min[2], b_min[2])
@@ -36,12 +34,27 @@ def _aabb_overlap(
 
 
 def run_spatial_audit(scene: Any, output_path: Path) -> Dict[str, Any]:
-    """检查 Props 地面物体是否悬空/深陷，以及是否与院墙存在穿模重叠。"""
     import bpy
 
-    # 排除不应参与地面贴合/穿模检测的辅助或抬高组件
-    skip_ground_keywords = ("Water_Surface", "Ladle", "Bamboo_Cane", "Bamboo_Leaf", "Shadow_Caster")
-    skip_wall_keywords = ("Shadow_Caster", "Bamboo_Leaf")
+    skip_ground_keywords = (
+        "Water_Surface",
+        "Ladle",
+        "Bamboo_Cane",
+        "Bamboo_Leaf",
+        "Shadow_Caster",
+        "Fallen_Leaves",
+        "Wall_Pebbles",
+        "Corner_Grass",
+        "Planter_Soil",
+    )
+    skip_wall_keywords = (
+        "Shadow_Caster",
+        "Bamboo_Leaf",
+        "Fallen_Leaves",
+        "Wall_Pebbles",
+        "Corner_Grass",
+        "Planter_Soil",
+    )
 
     wall_boxes: List[Tuple[str, List[float], List[float]]] = []
     props_col = bpy.data.collections.get("Props")
@@ -72,7 +85,6 @@ def run_spatial_audit(scene: Any, output_path: Path) -> Dict[str, Any]:
             }
         )
 
-        # 1. 贴地检查（针对地面道具）
         if not any(k in obj.name for k in skip_ground_keywords):
             min_z = b_min[2]
             if min_z > 0.025 and "Water_Jar" not in obj.name:
@@ -85,7 +97,6 @@ def run_spatial_audit(scene: Any, output_path: Path) -> Dict[str, Any]:
                     }
                 )
             elif min_z > 0.055 and "Water_Jar" in obj.name:
-                # 水缸垫在 4cm 高的石垫上，允许 ~4cm 误差
                 issues.append(
                     {
                         "type": "floating",
@@ -104,7 +115,6 @@ def run_spatial_audit(scene: Any, output_path: Path) -> Dict[str, Any]:
                     }
                 )
 
-        # 2. 与墙体穿模检查
         if not any(k in obj.name for k in skip_wall_keywords):
             for wall_name, w_min, w_max in wall_boxes:
                 hit, depth = _aabb_overlap(b_min, b_max, w_min, w_max, tol=0.005)

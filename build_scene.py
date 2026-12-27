@@ -1,4 +1,4 @@
-"""入口 1（v2.0）：自动缓存 PBR 贴图、拼装小院、执行空间穿模质检并保存 world.blend。"""
+"""入口 1（v2.1）：多项目隔离、复用共享/旧版 PBR 缓存、拼装场景、空间自检并存 world.blend。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from modules.scene_utils import (
     ensure_repo_in_sys_path,
     get_active_preset,
     get_drive_paths,
+    get_project_name,
     load_config,
     parse_blender_script_args,
     reset_scene_empty,
@@ -30,9 +31,10 @@ from modules.scene_utils import (
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="构建 Blender 4.2 程序化小院并保存 world.blend")
+    parser = argparse.ArgumentParser(description="构建 Blender 4.2 场景并保存 world.blend")
     parser.add_argument("--config", default=None, help="自定义 config.json 路径")
     parser.add_argument("--drive-root", default=None, help="覆盖 Google Drive 根目录")
+    parser.add_argument("--project", default=None, help="覆盖项目名称（projects/<project>）")
     parser.add_argument("--mode", default=None, help="覆盖渲染预设模式 (preview/final)")
     parser.add_argument("--allow-cpu", action="store_true", help="无 GPU 时允许写入 CPU 配置")
     return parser.parse_args(parse_blender_script_args())
@@ -44,18 +46,20 @@ def main() -> None:
     repo_root = ensure_repo_in_sys_path(__file__)
     args = _parse_args()
     config = load_config(args.config, repo_root=repo_root)
+    project_name = get_project_name(config, project_override=args.project)
     mode, preset = get_active_preset(config, mode_override=args.mode)
-    paths = get_drive_paths(config, drive_root_override=args.drive_root)
+    paths = get_drive_paths(config, drive_root_override=args.drive_root, project_override=project_name)
     ensure_dir(paths["builds"])
     ensure_dir(paths["textures"])
 
-    print(f"[build_scene] 开始构建场景 v2.0 | mode={mode} | output={paths['world_blend']}")
+    print(f"[build_scene] 开始构建 v2.1 | project={project_name} | mode={mode} | output={paths['world_blend']}")
 
-    # 1. 拉取或复用 Google Drive 缓存的 Poly Haven CC0 PBR 贴图
+    # 自动复用共享缓存与 v2.0 旧缓存目录，避免重复下载
     pbr_cache = ensure_pbr_texture_cache(
         paths["textures"],
         resolution=str(config.get("pbr_resolution", "2k")),
         enabled=bool(config.get("use_pbr_textures", True)),
+        legacy_roots=[paths["legacy_textures"]],
     )
 
     reset_scene_empty()
@@ -67,7 +71,6 @@ def main() -> None:
     setup_lighting(scene)
     cams = setup_cameras(scene, config)
 
-    # 2. 更新依赖图并运行确定性空间自检（贴地 + 穿墙）
     bpy.context.view_layer.update()
     audit_report = run_spatial_audit(scene, paths["contact_report"])
 
@@ -78,7 +81,6 @@ def main() -> None:
         require_gpu=False,
     )
 
-    # 3. 可选将外部贴图打包进 .blend（默认 false，保持 .blend 轻量）
     if bool(config.get("pack_textures_in_blend", False)):
         try:
             bpy.ops.file.pack_all()
@@ -94,9 +96,9 @@ def main() -> None:
 
     size_kb = world_blend.stat().st_size / 1024.0
     print(
-        f"[build_scene] 构建完成 | PBR={len(pbr_cache)} | 材质={len(mats)} | 相机={len(cams)} | "
-        f"空间告警={audit_report['issues_count']} | 设备={device_info['backend']} | "
-        f"文件={world_blend} ({size_kb:.1f} KB)"
+        f"[build_scene] 构建完成 | project={project_name} | PBR={len(pbr_cache)} | 材质={len(mats)} | "
+        f"相机={len(cams)} | 空间告警={audit_report['issues_count']} | "
+        f"设备={device_info['backend']} | 文件={world_blend} ({size_kb:.1f} KB)"
     )
 
 

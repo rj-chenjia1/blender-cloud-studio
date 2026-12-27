@@ -1,4 +1,4 @@
-"""公共场景与渲染配置工具（适配 Blender 4.2 LTS 无头模式，v2.0）。"""
+"""公共场景与渲染配置工具（v2.1：多项目隔离 + 共享资产缓存 + Blender 4.2 适配）。"""
 
 from __future__ import annotations
 
@@ -44,6 +44,15 @@ def load_config(config_path: Optional[str] = None, repo_root: Optional[Path] = N
     return data
 
 
+def get_project_name(config: Dict[str, Any], project_override: Optional[str] = None) -> str:
+    """返回规范化项目名（仅允许英文小写/数字/下划线/连字符）。"""
+    raw = str(project_override or config.get("project_name", "courtyard")).strip()
+    cleaned = raw.lower().replace(" ", "_").replace("/", "_").replace("\\", "_")
+    if not cleaned:
+        raise ValueError("project_name 不能为空")
+    return cleaned
+
+
 def get_active_preset(
     config: Dict[str, Any],
     mode_override: Optional[str] = None,
@@ -67,31 +76,54 @@ def ensure_dir(path: Path) -> Path:
 def get_drive_paths(
     config: Dict[str, Any],
     drive_root_override: Optional[str] = None,
+    project_override: Optional[str] = None,
 ) -> Dict[str, Path]:
-    """集中生成 Google Drive 下的所有标准目录与关键文件路径。"""
+    """集中生成 Google Drive 下的全局共享目录与项目隔离目录路径。
+
+    目录布局：
+    - 共享区：bin/（Blender缓存）、shared_assets/{textures,models}/（跨项目复用）
+    - 项目区：projects/<project_name>/{inputs,assets,builds,renders,web,logs}/ + status.txt
+    """
     root_raw = drive_root_override or str(
         config.get("drive_root", "/content/drive/MyDrive/blender_studio")
     )
     root = Path(root_raw).expanduser()
-    assets = root / "assets"
-    textures = assets / "textures"
+    project_name = get_project_name(config, project_override=project_override)
+
+    # 全局共享区
     bin_dir = root / "bin"
-    builds = root / "builds"
-    renders = root / "renders"
-    web = root / "web"
-    logs = root / "logs"
+    shared_assets = root / "shared_assets"
+    textures = shared_assets / "textures"
+    shared_models = shared_assets / "models"
+    # 兼容 v2.0 旧缓存位置，避免重复下载
+    legacy_textures = root / "assets" / "textures"
+
+    # 当前项目隔离区
+    project_root = root / "projects" / project_name
+    inputs = project_root / "inputs"
+    project_assets = project_root / "assets"
+    builds = project_root / "builds"
+    renders = project_root / "renders"
+    web = project_root / "web"
+    logs = project_root / "logs"
+
     return {
         "root": root,
-        "assets": assets,
-        "textures": textures,
         "bin": bin_dir,
+        "shared_assets": shared_assets,
+        "textures": textures,
+        "shared_models": shared_models,
+        "legacy_textures": legacy_textures,
+        "project_root": project_root,
+        "inputs": inputs,
+        "project_assets": project_assets,
         "builds": builds,
         "renders": renders,
         "web": web,
         "logs": logs,
         "world_blend": builds / "world.blend",
         "contact_report": builds / "contact_report.json",
-        "status_file": root / "status.txt",
+        "status_file": project_root / "status.txt",
         "manifest_file": renders / "manifest.json",
         "web_manifest": web / "web_manifest.json",
         "scene_glb": web / "scene.glb",
@@ -205,7 +237,6 @@ def configure_cycles_render(
     scene.cycles.transmission_bounces = 6
     scene.cycles.transparent_max_bounces = 8
 
-    # 开启去噪，优先使用 OpenImageDenoise，规避 Linux 无头环境 OptiX 去噪库缺失
     scene.cycles.use_denoising = True
     denoiser_used = "DEFAULT"
     try:
@@ -214,7 +245,6 @@ def configure_cycles_render(
     except Exception:
         denoiser_used = getattr(scene.cycles, "denoiser", "UNKNOWN")
 
-    # 色彩管理：Blender 4.2 AgX 中高对比度 + 轻微压低曝光，杜绝高光洗白
     try:
         scene.view_settings.view_transform = "AgX"
     except Exception:
@@ -229,7 +259,6 @@ def configure_cycles_render(
     scene.view_settings.exposure = -0.35
     scene.view_settings.gamma = 1.0
 
-    # 自动检测并启用 Cycles GPU（必要时先尝试激活 cycles 插件）
     cycles_addon = bpy.context.preferences.addons.get("cycles")
     if cycles_addon is None:
         try:

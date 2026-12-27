@@ -1,4 +1,4 @@
-"""Blender 4.2 混合材质库（v2.0）：优先加载 Poly Haven CC0 PBR 贴图，缺失时回退精调程序化材质。
+"""Blender 4.2 写实材质库（v2.1）：加入 AO 墙角脏迹、Z 高度潮湿渐变、深青凿面石与自然细节材质。
 
 严格遵守 Blender 4.2 LTS 节点规范：
 - 噪声节点统一使用 ShaderNodeTexNoise；
@@ -45,6 +45,66 @@ def create_mix_color(
     return node, fac_sock, a_sock, b_sock, out_sock
 
 
+def _apply_ao_crevice(
+    nodes: Any,
+    links: Any,
+    color_out: Any,
+    distance: float = 0.45,
+    factor: float = 0.55,
+    dark_tint: Tuple[float, float, float, float] = (0.30, 0.29, 0.27, 1.0),
+    location: Tuple[float, float] = (160, 260),
+) -> Any:
+    """在墙角、砖缝与接触处叠加真实 AO 环境遮蔽暗影，去除一尘不染 CG 感。"""
+    ao = nodes.new(type="ShaderNodeAmbientOcclusion")
+    ao.samples = 8
+    ao.location = (location[0] - 320, location[1] + 220)
+    ao.inputs["Distance"].default_value = distance
+
+    ao_ramp = nodes.new(type="ShaderNodeValToRGB")
+    ao_ramp.location = (location[0] - 120, location[1] + 220)
+    ao_ramp.color_ramp.elements[0].position = 0.12
+    ao_ramp.color_ramp.elements[0].color = dark_tint
+    ao_ramp.color_ramp.elements[1].position = 0.88
+    ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+    links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
+
+    _, _, mix_a, mix_b, mix_out = create_mix_color(nodes, "MULTIPLY", factor, location=location)
+    links.new(color_out, mix_a)
+    links.new(ao_ramp.outputs["Color"], mix_b)
+    return mix_out
+
+
+def _apply_z_dampness(
+    nodes: Any,
+    links: Any,
+    color_out: Any,
+    z_max: float = 0.65,
+    bottom_brightness: float = 0.64,
+    factor: float = 0.40,
+    location: Tuple[float, float] = (280, 180),
+) -> Any:
+    """基于世界高度 Z 叠加墙根/水缸底部自然潮湿暗化渐变。"""
+    geom = nodes.new(type="ShaderNodeNewGeometry")
+    geom.location = (location[0] - 540, location[1] + 380)
+    sep = nodes.new(type="ShaderNodeSeparateXYZ")
+    sep.location = (location[0] - 340, location[1] + 380)
+    links.new(geom.outputs["Position"], sep.inputs["Vector"])
+
+    mr = nodes.new(type="ShaderNodeMapRange")
+    mr.clamp = True
+    mr.location = (location[0] - 140, location[1] + 380)
+    mr.inputs["From Min"].default_value = 0.0
+    mr.inputs["From Max"].default_value = z_max
+    mr.inputs["To Min"].default_value = bottom_brightness
+    mr.inputs["To Max"].default_value = 1.0
+    links.new(sep.outputs["Z"], mr.inputs["Value"])
+
+    _, _, mix_a, mix_b, mix_out = create_mix_color(nodes, "MULTIPLY", factor, location=location)
+    links.new(color_out, mix_a)
+    links.new(mr.outputs["Result"], mix_b)
+    return mix_out
+
+
 def _reset_material(name: str) -> Tuple[Any, Any, Any, Any, Any]:
     """幂等创建/重置节点材质并返回 (mat, nodes, links, bsdf, output)。"""
     import bpy
@@ -59,9 +119,9 @@ def _reset_material(name: str) -> Tuple[Any, Any, Any, Any, Any]:
     nodes.clear()
 
     output = nodes.new(type="ShaderNodeOutputMaterial")
-    output.location = (760, 0)
+    output.location = (920, 0)
     bsdf = nodes.new(type="ShaderNodeBsdfPrincipled")
-    bsdf.location = (420, 0)
+    bsdf.location = (560, 0)
     links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
     return mat, nodes, links, bsdf, output
 
@@ -70,7 +130,7 @@ def _add_object_mapping(
     nodes: Any,
     links: Any,
     scale: Tuple[float, float, float] = (1.0, 1.0, 1.0),
-    location: Tuple[float, float] = (-980, 0),
+    location: Tuple[float, float] = (-1180, 0),
 ) -> Any:
     """创建基于 Object 坐标的纹理映射节点。"""
     tex_coord = nodes.new(type="ShaderNodeTexCoord")
@@ -102,57 +162,104 @@ def _build_pbr_material(
     rough_range: Tuple[float, float],
     normal_strength: float,
     specular_ior: float = 0.35,
-    weather_strength: float = 0.16,
+    weather_strength: float = 0.22,
+    ao_distance: float = 0.45,
+    ao_factor: float = 0.55,
+    z_damp_max: float = 0.0,
+    z_damp_factor: float = 0.38,
+    subtle_moss: bool = False,
 ) -> Any:
-    """基于 BOX 投影构建免手展 UV 的真实 PBR 贴图材质，并叠加江南风化色差。"""
+    """基于 BOX 投影构建真实 PBR 贴图材质，叠加 AO 脏迹与可选墙根潮湿/微苔。"""
     mat, nodes, links, bsdf, _ = _reset_material(name)
-    mapping = _add_object_mapping(nodes, links, scale=mapping_scale, location=(-1180, 0))
+    mapping = _add_object_mapping(nodes, links, scale=mapping_scale, location=(-1280, 0))
 
-    # 1. Diffuse (sRGB)
     diff_node = nodes.new(type="ShaderNodeTexImage")
-    diff_node.location = (-680, 260)
+    diff_node.location = (-780, 260)
     diff_node.projection = "BOX"
-    diff_node.projection_blend = 0.22
+    diff_node.projection_blend = 0.25
     diff_node.image = _load_image(tex_paths["diff"], "sRGB")
     links.new(mapping.outputs["Vector"], diff_node.inputs["Vector"])
 
-    # 色调校准
-    _, _, tint_a, tint_b, tint_out = create_mix_color(nodes, "MULTIPLY", tint_factor, location=(-340, 260))
+    _, _, tint_a, tint_b, tint_out = create_mix_color(nodes, "MULTIPLY", tint_factor, location=(-460, 260))
     links.new(diff_node.outputs["Color"], tint_a)
     tint_b.default_value = tint_rgba
 
-    # 温和的大尺度水渍/风化明暗
     weather_noise = nodes.new(type="ShaderNodeTexNoise")
-    weather_noise.location = (-680, -40)
-    weather_noise.inputs["Scale"].default_value = 0.85
-    weather_noise.inputs["Detail"].default_value = 5.0
-    weather_noise.inputs["Roughness"].default_value = 0.65
+    weather_noise.location = (-780, -40)
+    weather_noise.inputs["Scale"].default_value = 0.9
+    weather_noise.inputs["Detail"].default_value = 6.0
+    weather_noise.inputs["Roughness"].default_value = 0.68
     links.new(mapping.outputs["Vector"], weather_noise.inputs["Vector"])
 
     weather_ramp = nodes.new(type="ShaderNodeValToRGB")
-    weather_ramp.location = (-360, -20)
-    weather_ramp.color_ramp.elements[0].position = 0.28
-    weather_ramp.color_ramp.elements[0].color = (0.72, 0.70, 0.66, 1.0)
-    weather_ramp.color_ramp.elements[1].position = 0.76
+    weather_ramp.location = (-460, -40)
+    weather_ramp.color_ramp.elements[0].position = 0.26
+    weather_ramp.color_ramp.elements[0].color = (0.64, 0.63, 0.60, 1.0)
+    weather_ramp.color_ramp.elements[1].position = 0.78
     weather_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(weather_noise.outputs["Fac"], weather_ramp.inputs["Fac"])
 
-    _, _, col_a, col_b, col_out = create_mix_color(nodes, "MULTIPLY", weather_strength, location=(60, 220))
+    _, _, col_a, col_b, col_out = create_mix_color(nodes, "MULTIPLY", weather_strength, location=(-160, 220))
     links.new(tint_out, col_a)
     links.new(weather_ramp.outputs["Color"], col_b)
+
+    # 极克制的暗青苔斑点（仅用于凿面石，绝不铺成大块抹茶绿）
+    if subtle_moss:
+        moss_noise = nodes.new(type="ShaderNodeTexNoise")
+        moss_noise.location = (-520, 480)
+        moss_noise.inputs["Scale"].default_value = 3.8
+        moss_noise.inputs["Detail"].default_value = 8.0
+        moss_noise.inputs["Roughness"].default_value = 0.72
+        links.new(mapping.outputs["Vector"], moss_noise.inputs["Vector"])
+
+        moss_ramp = nodes.new(type="ShaderNodeValToRGB")
+        moss_ramp.location = (-260, 480)
+        moss_ramp.color_ramp.elements[0].position = 0.68
+        moss_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+        moss_ramp.color_ramp.elements[1].position = 0.82
+        moss_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+        links.new(moss_noise.outputs["Fac"], moss_ramp.inputs["Fac"])
+
+        _, m_fac, ma, mb, col_out_moss = create_mix_color(nodes, "MIX", 0.0, location=(20, 260))
+        links.new(moss_ramp.outputs["Color"], m_fac)
+        links.new(col_out, ma)
+        mb.default_value = (0.075, 0.098, 0.062, 1.0)
+        col_out = col_out_moss
+
+    # 叠合 AO 环境光遮蔽暗角
+    col_out = _apply_ao_crevice(
+        nodes,
+        links,
+        col_out,
+        distance=ao_distance,
+        factor=ao_factor,
+        location=(190, 220),
+    )
+
+    # 可选墙根潮湿暗化
+    if z_damp_max > 0.0:
+        col_out = _apply_z_dampness(
+            nodes,
+            links,
+            col_out,
+            z_max=z_damp_max,
+            bottom_brightness=0.62,
+            factor=z_damp_factor,
+            location=(360, 200),
+        )
+
     links.new(col_out, bsdf.inputs["Base Color"])
 
-    # 2. Roughness (Non-Color)
     if "rough" in tex_paths:
         rough_node = nodes.new(type="ShaderNodeTexImage")
-        rough_node.location = (-680, -340)
+        rough_node.location = (-780, -340)
         rough_node.projection = "BOX"
-        rough_node.projection_blend = 0.22
+        rough_node.projection_blend = 0.25
         rough_node.image = _load_image(tex_paths["rough"], "Non-Color")
         links.new(mapping.outputs["Vector"], rough_node.inputs["Vector"])
 
         mr = nodes.new(type="ShaderNodeMapRange")
-        mr.location = (-220, -280)
+        mr.location = (-260, -280)
         mr.clamp = True
         mr.inputs["From Min"].default_value = 0.0
         mr.inputs["From Max"].default_value = 1.0
@@ -163,17 +270,16 @@ def _build_pbr_material(
     else:
         set_bsdf_input(bsdf, "Roughness", sum(rough_range) * 0.5)
 
-    # 3. Normal Map (Non-Color, OpenGL)
     if "nor_gl" in tex_paths:
         nor_node = nodes.new(type="ShaderNodeTexImage")
-        nor_node.location = (-680, -640)
+        nor_node.location = (-780, -640)
         nor_node.projection = "BOX"
-        nor_node.projection_blend = 0.22
+        nor_node.projection_blend = 0.25
         nor_node.image = _load_image(tex_paths["nor_gl"], "Non-Color")
         links.new(mapping.outputs["Vector"], nor_node.inputs["Vector"])
 
         normal_map = nodes.new(type="ShaderNodeNormalMap")
-        normal_map.location = (-220, -560)
+        normal_map.location = (-260, -560)
         normal_map.inputs["Strength"].default_value = normal_strength
         links.new(nor_node.outputs["Color"], normal_map.inputs["Color"])
         links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
@@ -183,103 +289,81 @@ def _build_pbr_material(
 
 
 def _create_white_wall_proc() -> Any:
-    """回退用精调江南粉白墙（温润米灰，不过白）。"""
+    """回退用精调江南粉白墙（叠加 AO 脏迹与墙根潮湿）。"""
     mat, nodes, links, bsdf, _ = _reset_material("white_wall")
-    mapping = _add_object_mapping(nodes, links, scale=(0.9, 0.9, 0.9), location=(-1050, 0))
-
+    mapping = _add_object_mapping(nodes, links, scale=(0.8, 0.8, 0.8), location=(-1150, 0))
     noise_macro = nodes.new(type="ShaderNodeTexNoise")
-    noise_macro.location = (-600, 220)
-    noise_macro.inputs["Scale"].default_value = 1.6
+    noise_macro.location = (-700, 220)
+    noise_macro.inputs["Scale"].default_value = 1.5
     noise_macro.inputs["Detail"].default_value = 6.0
     noise_macro.inputs["Roughness"].default_value = 0.65
     links.new(mapping.outputs["Vector"], noise_macro.inputs["Vector"])
 
     noise_fine = nodes.new(type="ShaderNodeTexNoise")
-    noise_fine.location = (-600, -120)
+    noise_fine.location = (-700, -120)
     noise_fine.inputs["Scale"].default_value = 28.0
     noise_fine.inputs["Detail"].default_value = 8.0
     noise_fine.inputs["Roughness"].default_value = 0.72
     links.new(mapping.outputs["Vector"], noise_fine.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-280, 220)
+    ramp.location = (-360, 220)
     ramp.color_ramp.elements[0].position = 0.25
-    ramp.color_ramp.elements[0].color = (0.48, 0.45, 0.41, 1.0)
+    ramp.color_ramp.elements[0].color = (0.46, 0.43, 0.39, 1.0)
     ramp.color_ramp.elements[1].position = 0.78
-    ramp.color_ramp.elements[1].color = (0.72, 0.69, 0.63, 1.0)
+    ramp.color_ramp.elements[1].color = (0.70, 0.67, 0.61, 1.0)
     links.new(noise_macro.outputs["Fac"], ramp.inputs["Fac"])
 
-    _, mix_fac, a_in, b_in, mix_out = create_mix_color(nodes, "MULTIPLY", 0.20, location=(40, 180))
-    links.new(ramp.outputs["Color"], a_in)
-    b_in.default_value = (0.86, 0.82, 0.75, 1.0)
-    links.new(noise_fine.outputs["Fac"], mix_fac)
-    links.new(mix_out, bsdf.inputs["Base Color"])
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.55, factor=0.55, location=(-40, 200))
+    col_out = _apply_z_dampness(nodes, links, col_out, z_max=0.75, factor=0.42, location=(220, 200))
+    links.new(col_out, bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.88)
+    set_bsdf_input(bsdf, "Roughness", 0.89)
     bump = nodes.new(type="ShaderNodeBump")
-    bump.location = (120, -240)
-    bump.inputs["Strength"].default_value = 0.24
+    bump.location = (180, -240)
+    bump.inputs["Strength"].default_value = 0.26
     bump.inputs["Distance"].default_value = 0.015
     links.new(noise_fine.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.25)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.24)
     return mat
 
 
-def _create_bluestone_proc() -> Any:
-    """回退用精调青石板（冷灰沉郁）。"""
-    mat, nodes, links, bsdf, _ = _reset_material("bluestone")
-    mapping = _add_object_mapping(nodes, links, scale=(1.0, 1.0, 1.0), location=(-1150, 0))
-
+def _create_bluestone_proc(name: str = "bluestone", dark_mult: float = 1.0) -> Any:
+    """回退用沉郁冷灰青石板。"""
+    mat, nodes, links, bsdf, _ = _reset_material(name)
+    mapping = _add_object_mapping(nodes, links, scale=(0.95, 0.95, 0.95), location=(-1200, 0))
     noise_warp = nodes.new(type="ShaderNodeTexNoise")
-    noise_warp.location = (-860, -180)
-    noise_warp.inputs["Scale"].default_value = 6.5
+    noise_warp.location = (-900, -180)
+    noise_warp.inputs["Scale"].default_value = 6.2
     noise_warp.inputs["Detail"].default_value = 6.0
-    noise_warp.inputs["Roughness"].default_value = 0.65
     links.new(mapping.outputs["Vector"], noise_warp.inputs["Vector"])
 
-    _, _, vec_a, vec_b, vec_out = create_mix_color(nodes, "LINEAR_LIGHT", 0.03, location=(-660, 120))
+    _, _, vec_a, vec_b, vec_out = create_mix_color(nodes, "LINEAR_LIGHT", 0.03, location=(-680, 120))
     links.new(mapping.outputs["Vector"], vec_a)
     links.new(noise_warp.outputs["Color"], vec_b)
 
     brick = nodes.new(type="ShaderNodeTexBrick")
-    brick.location = (-420, 160)
+    brick.location = (-440, 160)
     brick.offset = 0.5
-    brick.inputs["Scale"].default_value = 1.9
+    brick.inputs["Scale"].default_value = 1.8
     brick.inputs["Mortar Size"].default_value = 0.018
     brick.inputs["Mortar Smooth"].default_value = 0.2
     brick.inputs["Brick Width"].default_value = 0.95
     brick.inputs["Row Height"].default_value = 0.48
-    brick.inputs["Color1"].default_value = (0.12, 0.14, 0.155, 1.0)
-    brick.inputs["Color2"].default_value = (0.20, 0.22, 0.23, 1.0)
-    brick.inputs["Mortar"].default_value = (0.06, 0.065, 0.06, 1.0)
+    brick.inputs["Color1"].default_value = (0.075 * dark_mult, 0.088 * dark_mult, 0.098 * dark_mult, 1.0)
+    brick.inputs["Color2"].default_value = (0.125 * dark_mult, 0.140 * dark_mult, 0.148 * dark_mult, 1.0)
+    brick.inputs["Mortar"].default_value = (0.035, 0.038, 0.036, 1.0)
     links.new(vec_out, brick.inputs["Vector"])
 
-    noise_stain = nodes.new(type="ShaderNodeTexNoise")
-    noise_stain.location = (-420, -180)
-    noise_stain.inputs["Scale"].default_value = 3.2
-    noise_stain.inputs["Detail"].default_value = 7.0
-    noise_stain.inputs["Roughness"].default_value = 0.68
-    links.new(mapping.outputs["Vector"], noise_stain.inputs["Vector"])
+    col_out = _apply_ao_crevice(nodes, links, brick.outputs["Color"], distance=0.45, factor=0.60, location=(-60, 180))
+    links.new(col_out, bsdf.inputs["Base Color"])
 
-    stain_ramp = nodes.new(type="ShaderNodeValToRGB")
-    stain_ramp.location = (-160, -180)
-    stain_ramp.color_ramp.elements[0].position = 0.3
-    stain_ramp.color_ramp.elements[0].color = (0.60, 0.65, 0.62, 1.0)
-    stain_ramp.color_ramp.elements[1].position = 0.75
-    stain_ramp.color_ramp.elements[1].color = (0.98, 0.97, 0.94, 1.0)
-    links.new(noise_stain.outputs["Fac"], stain_ramp.inputs["Fac"])
-
-    _, _, mix_a, mix_b, mix_out = create_mix_color(nodes, "MULTIPLY", 0.72, location=(100, 140))
-    links.new(brick.outputs["Color"], mix_a)
-    links.new(stain_ramp.outputs["Color"], mix_b)
-    links.new(mix_out, bsdf.inputs["Base Color"])
-
-    set_bsdf_input(bsdf, "Roughness", 0.74)
+    set_bsdf_input(bsdf, "Roughness", 0.72)
     bump_mortar = nodes.new(type="ShaderNodeBump")
-    bump_mortar.location = (160, -280)
+    bump_mortar.location = (180, -240)
     bump_mortar.invert = True
-    bump_mortar.inputs["Strength"].default_value = 0.60
+    bump_mortar.inputs["Strength"].default_value = 0.65
     bump_mortar.inputs["Distance"].default_value = 0.025
     links.new(brick.outputs["Fac"], bump_mortar.inputs["Height"])
     links.new(bump_mortar.outputs["Normal"], bsdf.inputs["Normal"])
@@ -290,31 +374,32 @@ def _create_bluestone_proc() -> Any:
 def _create_old_wood_proc() -> Any:
     """回退用深胡桃旧木。"""
     mat, nodes, links, bsdf, _ = _reset_material("old_wood")
-    mapping = _add_object_mapping(nodes, links, scale=(10.0, 2.2, 1.4), location=(-1050, 0))
-
+    mapping = _add_object_mapping(nodes, links, scale=(4.5, 1.4, 0.9), location=(-1100, 0))
     noise_grain = nodes.new(type="ShaderNodeTexNoise")
-    noise_grain.location = (-600, 160)
-    noise_grain.inputs["Scale"].default_value = 4.5
+    noise_grain.location = (-660, 160)
+    noise_grain.inputs["Scale"].default_value = 3.8
     noise_grain.inputs["Detail"].default_value = 10.0
     noise_grain.inputs["Roughness"].default_value = 0.62
     noise_grain.inputs["Distortion"].default_value = 1.6
     links.new(mapping.outputs["Vector"], noise_grain.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-280, 180)
+    ramp.location = (-340, 180)
     ramp.color_ramp.elements[0].position = 0.22
-    ramp.color_ramp.elements[0].color = (0.045, 0.025, 0.015, 1.0)
+    ramp.color_ramp.elements[0].color = (0.032, 0.018, 0.011, 1.0)
     elem_mid = ramp.color_ramp.elements.new(0.55)
-    elem_mid.color = (0.10, 0.058, 0.032, 1.0)
+    elem_mid.color = (0.075, 0.042, 0.024, 1.0)
     ramp.color_ramp.elements[2].position = 0.85
-    ramp.color_ramp.elements[2].color = (0.18, 0.11, 0.062, 1.0)
+    ramp.color_ramp.elements[2].color = (0.14, 0.085, 0.048, 1.0)
     links.new(noise_grain.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.30, factor=0.55, location=(0, 180))
+    links.new(col_out, bsdf.inputs["Base Color"])
 
     set_bsdf_input(bsdf, "Roughness", 0.74)
     bump = nodes.new(type="ShaderNodeBump")
-    bump.location = (120, -240)
-    bump.inputs["Strength"].default_value = 0.38
+    bump.location = (180, -240)
+    bump.inputs["Strength"].default_value = 0.40
     bump.inputs["Distance"].default_value = 0.012
     links.new(noise_grain.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -323,98 +408,98 @@ def _create_old_wood_proc() -> Any:
 
 
 def _create_dark_tile_proc() -> Any:
-    """回退用深青灰黛瓦。"""
+    """回退用深冷灰黛瓦。"""
     mat, nodes, links, bsdf, _ = _reset_material("dark_tile")
-    mapping = _add_object_mapping(nodes, links, scale=(2.5, 2.5, 2.5), location=(-1050, 0))
-
+    mapping = _add_object_mapping(nodes, links, scale=(2.4, 2.4, 2.4), location=(-1100, 0))
     noise = nodes.new(type="ShaderNodeTexNoise")
-    noise.location = (-600, 140)
-    noise.inputs["Scale"].default_value = 4.8
+    noise.location = (-660, 140)
+    noise.inputs["Scale"].default_value = 4.5
     noise.inputs["Detail"].default_value = 7.0
-    noise.inputs["Roughness"].default_value = 0.64
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-280, 160)
+    ramp.location = (-340, 160)
     ramp.color_ramp.elements[0].position = 0.25
-    ramp.color_ramp.elements[0].color = (0.025, 0.030, 0.036, 1.0)
+    ramp.color_ramp.elements[0].color = (0.018, 0.022, 0.028, 1.0)
     elem_mid = ramp.color_ramp.elements.new(0.62)
-    elem_mid.color = (0.055, 0.064, 0.072, 1.0)
+    elem_mid.color = (0.042, 0.050, 0.058, 1.0)
     ramp.color_ramp.elements[2].position = 0.88
-    ramp.color_ramp.elements[2].color = (0.088, 0.098, 0.090, 1.0)
+    ramp.color_ramp.elements[2].color = (0.072, 0.080, 0.078, 1.0)
     links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.56)
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.25, factor=0.60, location=(0, 160))
+    links.new(col_out, bsdf.inputs["Base Color"])
+
+    set_bsdf_input(bsdf, "Roughness", 0.54)
     bump = nodes.new(type="ShaderNodeBump")
-    bump.location = (120, -240)
+    bump.location = (180, -240)
     bump.inputs["Strength"].default_value = 0.24
     bump.inputs["Distance"].default_value = 0.01
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.5)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.50)
     return mat
 
 
 def _create_terracotta() -> Any:
-    """深沉赤陶水缸/陶盆（压深色调避免曝光下泛粉）。"""
+    """深沉暗赤褐粗陶（告别浅粉/橘色塑料罐感），带 Z 高度潮湿与 AO 积灰。"""
     mat, nodes, links, bsdf, _ = _reset_material("terracotta")
-    mapping = _add_object_mapping(nodes, links, scale=(2.2, 2.2, 2.2), location=(-1050, 0))
+    mapping = _add_object_mapping(nodes, links, scale=(2.8, 2.8, 2.8), location=(-1150, 0))
 
     noise_macro = nodes.new(type="ShaderNodeTexNoise")
-    noise_macro.location = (-600, 180)
-    noise_macro.inputs["Scale"].default_value = 3.6
-    noise_macro.inputs["Detail"].default_value = 6.0
-    noise_macro.inputs["Roughness"].default_value = 0.66
+    noise_macro.location = (-720, 180)
+    noise_macro.inputs["Scale"].default_value = 3.8
+    noise_macro.inputs["Detail"].default_value = 7.0
+    noise_macro.inputs["Roughness"].default_value = 0.70
     links.new(mapping.outputs["Vector"], noise_macro.inputs["Vector"])
 
     noise_grit = nodes.new(type="ShaderNodeTexNoise")
-    noise_grit.location = (-600, -120)
-    noise_grit.inputs["Scale"].default_value = 42.0
-    noise_grit.inputs["Detail"].default_value = 9.0
-    noise_grit.inputs["Roughness"].default_value = 0.78
+    noise_grit.location = (-720, -120)
+    noise_grit.inputs["Scale"].default_value = 48.0
+    noise_grit.inputs["Detail"].default_value = 10.0
+    noise_grit.inputs["Roughness"].default_value = 0.80
     links.new(mapping.outputs["Vector"], noise_grit.inputs["Vector"])
 
     ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-280, 180)
-    ramp.color_ramp.elements[0].position = 0.20
-    ramp.color_ramp.elements[0].color = (0.14, 0.052, 0.028, 1.0)
+    ramp.location = (-400, 180)
+    ramp.color_ramp.elements[0].position = 0.22
+    ramp.color_ramp.elements[0].color = (0.065, 0.026, 0.016, 1.0)  # 深褐窑斑
     elem_mid = ramp.color_ramp.elements.new(0.55)
-    elem_mid.color = (0.28, 0.105, 0.055, 1.0)
+    elem_mid.color = (0.145, 0.056, 0.032, 1.0)  # 古朴暗赤陶
     ramp.color_ramp.elements[2].position = 0.88
-    ramp.color_ramp.elements[2].color = (0.38, 0.155, 0.082, 1.0)
+    ramp.color_ramp.elements[2].color = (0.215, 0.088, 0.048, 1.0)
     links.new(noise_macro.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.78)
+    col_out = _apply_ao_crevice(nodes, links, ramp.outputs["Color"], distance=0.32, factor=0.60, location=(-80, 180))
+    col_out = _apply_z_dampness(nodes, links, col_out, z_max=0.35, bottom_brightness=0.55, factor=0.55, location=(200, 180))
+    links.new(col_out, bsdf.inputs["Base Color"])
+
+    set_bsdf_input(bsdf, "Roughness", 0.80)
     bump = nodes.new(type="ShaderNodeBump")
-    bump.location = (120, -240)
-    bump.inputs["Strength"].default_value = 0.28
-    bump.inputs["Distance"].default_value = 0.01
+    bump.location = (180, -240)
+    bump.inputs["Strength"].default_value = 0.36
+    bump.inputs["Distance"].default_value = 0.012
     links.new(noise_grit.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.34)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.32)
     return mat
 
 
 def _create_dark_bronze() -> Any:
-    """深古铜门环/五金件。"""
     mat, _, _, bsdf, _ = _reset_material("dark_bronze")
-    set_bsdf_input(bsdf, "Base Color", (0.16, 0.115, 0.068, 1.0))
+    set_bsdf_input(bsdf, "Base Color", (0.15, 0.108, 0.062, 1.0))
     set_bsdf_input(bsdf, "Metallic", 0.88)
-    set_bsdf_input(bsdf, "Roughness", 0.42)
+    set_bsdf_input(bsdf, "Roughness", 0.40)
     return mat
 
 
 def _create_still_water() -> Any:
-    """水缸内平静水面。"""
     mat, nodes, links, bsdf, _ = _reset_material("still_water")
     mapping = _add_object_mapping(nodes, links, scale=(4.0, 4.0, 4.0), location=(-950, -140))
     noise = nodes.new(type="ShaderNodeTexNoise")
     noise.location = (-480, -140)
     noise.inputs["Scale"].default_value = 6.5
     noise.inputs["Detail"].default_value = 3.0
-    noise.inputs["Roughness"].default_value = 0.4
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
 
     bump = nodes.new(type="ShaderNodeBump")
@@ -424,7 +509,7 @@ def _create_still_water() -> Any:
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
-    set_bsdf_input(bsdf, "Base Color", (0.02, 0.055, 0.060, 1.0))
+    set_bsdf_input(bsdf, "Base Color", (0.015, 0.042, 0.046, 1.0))
     set_bsdf_input(bsdf, "Roughness", 0.04)
     set_bsdf_input(bsdf, "IOR", 1.333)
     set_bsdf_input(bsdf, "Specular IOR Level", 0.65)
@@ -432,16 +517,38 @@ def _create_still_water() -> Any:
 
 
 def _create_interior_shadow() -> Any:
-    """门洞及花窗后方深暗背板。"""
     mat, _, _, bsdf, _ = _reset_material("interior_shadow")
-    set_bsdf_input(bsdf, "Base Color", (0.02, 0.018, 0.016, 1.0))
+    set_bsdf_input(bsdf, "Base Color", (0.015, 0.014, 0.012, 1.0))
     set_bsdf_input(bsdf, "Roughness", 0.96)
     set_bsdf_input(bsdf, "Specular IOR Level", 0.08)
     return mat
 
 
+def _create_window_paper() -> Any:
+    """花窗内衬暖灰宣纸/暗窗纱，避免西墙花窗看起来像死黑贴纸。"""
+    mat, nodes, links, bsdf, _ = _reset_material("window_paper")
+    mapping = _add_object_mapping(nodes, links, scale=(4.0, 4.0, 4.0), location=(-960, 0))
+    noise = nodes.new(type="ShaderNodeTexNoise")
+    noise.location = (-520, 80)
+    noise.inputs["Scale"].default_value = 14.0
+    noise.inputs["Detail"].default_value = 6.0
+    links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+    ramp = nodes.new(type="ShaderNodeValToRGB")
+    ramp.location = (-220, 80)
+    ramp.color_ramp.elements[0].position = 0.25
+    ramp.color_ramp.elements[0].color = (0.095, 0.088, 0.075, 1.0)
+    ramp.color_ramp.elements[1].position = 0.80
+    ramp.color_ramp.elements[1].color = (0.165, 0.152, 0.128, 1.0)
+    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    set_bsdf_input(bsdf, "Roughness", 0.92)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.18)
+    return mat
+
+
 def _create_bamboo_green() -> Any:
-    """清雅竹竿青绿，带轻微蜡质反光。"""
     mat, nodes, links, bsdf, _ = _reset_material("bamboo_green")
     mapping = _add_object_mapping(nodes, links, scale=(3.0, 3.0, 1.5), location=(-950, 0))
     noise = nodes.new(type="ShaderNodeTexNoise")
@@ -453,59 +560,90 @@ def _create_bamboo_green() -> Any:
     ramp = nodes.new(type="ShaderNodeValToRGB")
     ramp.location = (-220, 80)
     ramp.color_ramp.elements[0].position = 0.25
-    ramp.color_ramp.elements[0].color = (0.085, 0.145, 0.065, 1.0)
+    ramp.color_ramp.elements[0].color = (0.055, 0.105, 0.045, 1.0)
     ramp.color_ramp.elements[1].position = 0.80
-    ramp.color_ramp.elements[1].color = (0.165, 0.245, 0.105, 1.0)
+    ramp.color_ramp.elements[1].color = (0.115, 0.185, 0.075, 1.0)
     links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
     links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
-    set_bsdf_input(bsdf, "Roughness", 0.36)
+    set_bsdf_input(bsdf, "Roughness", 0.34)
     set_bsdf_input(bsdf, "Specular IOR Level", 0.45)
     return mat
 
 
 def _create_leaf_green() -> Any:
-    """竹叶深青绿，带轻微次表面透光。"""
     mat, _, _, bsdf, _ = _reset_material("leaf_green")
-    set_bsdf_input(bsdf, "Base Color", (0.068, 0.145, 0.052, 1.0))
-    set_bsdf_input(bsdf, "Roughness", 0.46)
-    set_bsdf_input(bsdf, "Subsurface Weight", 0.15)
+    set_bsdf_input(bsdf, "Base Color", (0.048, 0.108, 0.038, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.44)
+    set_bsdf_input(bsdf, "Subsurface Weight", 0.18)
     set_bsdf_input(bsdf, "Specular IOR Level", 0.38)
     return mat
 
 
-def _create_moss_stone() -> Any:
-    """带青苔点缀的湿润青石（用于石阶、门墩与花池边缘）。"""
-    mat, nodes, links, bsdf, _ = _reset_material("moss_stone")
-    mapping = _add_object_mapping(nodes, links, scale=(2.4, 2.4, 2.4), location=(-980, 0))
+def _create_soil_dark() -> Any:
+    """花池内深湿泥土。"""
+    mat, nodes, links, bsdf, _ = _reset_material("soil_dark")
+    mapping = _add_object_mapping(nodes, links, scale=(6.0, 6.0, 6.0), location=(-950, 0))
     noise = nodes.new(type="ShaderNodeTexNoise")
-    noise.location = (-560, 100)
-    noise.inputs["Scale"].default_value = 4.2
-    noise.inputs["Detail"].default_value = 7.0
-    noise.inputs["Roughness"].default_value = 0.7
+    noise.location = (-520, 0)
+    noise.inputs["Scale"].default_value = 18.0
+    noise.inputs["Detail"].default_value = 8.0
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
 
-    ramp = nodes.new(type="ShaderNodeValToRGB")
-    ramp.location = (-240, 100)
-    ramp.color_ramp.elements[0].position = 0.35
-    ramp.color_ramp.elements[0].color = (0.09, 0.11, 0.11, 1.0)
-    ramp.color_ramp.elements[1].position = 0.72
-    ramp.color_ramp.elements[1].color = (0.075, 0.125, 0.058, 1.0)
-    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
-
-    set_bsdf_input(bsdf, "Roughness", 0.85)
+    set_bsdf_input(bsdf, "Base Color", (0.035, 0.028, 0.022, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.94)
     bump = nodes.new(type="ShaderNodeBump")
-    bump.location = (120, -200)
-    bump.inputs["Strength"].default_value = 0.34
-    bump.inputs["Distance"].default_value = 0.015
+    bump.location = (120, -140)
+    bump.inputs["Strength"].default_value = 0.48
+    bump.inputs["Distance"].default_value = 0.02
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
+def _create_fallen_leaf() -> Any:
+    """庭院枯黄/深褐落叶。"""
+    mat, nodes, links, bsdf, _ = _reset_material("fallen_leaf")
+    mapping = _add_object_mapping(nodes, links, scale=(4.5, 4.5, 4.5), location=(-950, 0))
+    noise = nodes.new(type="ShaderNodeTexNoise")
+    noise.location = (-520, 80)
+    noise.inputs["Scale"].default_value = 3.2
+    noise.inputs["Detail"].default_value = 5.0
+    links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+    ramp = nodes.new(type="ShaderNodeValToRGB")
+    ramp.location = (-220, 80)
+    ramp.color_ramp.elements[0].position = 0.28
+    ramp.color_ramp.elements[0].color = (0.11, 0.068, 0.028, 1.0)
+    ramp.color_ramp.elements[1].position = 0.78
+    ramp.color_ramp.elements[1].color = (0.28, 0.175, 0.065, 1.0)
+    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    set_bsdf_input(bsdf, "Roughness", 0.72)
+    return mat
+
+
+def _create_pebble_stone() -> Any:
+    """墙根深灰碎石/鹅卵石。"""
+    mat, _, _, bsdf, _ = _reset_material("pebble_stone")
+    set_bsdf_input(bsdf, "Base Color", (0.095, 0.102, 0.108, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.78)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.35)
+    return mat
+
+
+def _create_grass_blade() -> Any:
+    """石缝低矮暗橄榄绿杂草。"""
+    mat, _, _, bsdf, _ = _reset_material("grass_blade")
+    set_bsdf_input(bsdf, "Base Color", (0.055, 0.092, 0.036, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.56)
+    set_bsdf_input(bsdf, "Subsurface Weight", 0.10)
+    return mat
+
+
 def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = None) -> Dict[str, Any]:
-    """构建并返回全部材质字典（优先启用 Poly Haven PBR 贴图）。"""
+    """构建并返回全部材质字典（优先启用 Poly Haven PBR 贴图 + AO/潮湿细节）。"""
     cache = pbr_cache or {}
     used_pbr = []
 
@@ -513,13 +651,17 @@ def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = Non
         white_wall = _build_pbr_material(
             "white_wall",
             cache["white_wall"],
-            mapping_scale=(0.55, 0.55, 0.55),
-            tint_rgba=(0.86, 0.83, 0.77, 1.0),
-            tint_factor=0.65,
-            rough_range=(0.78, 0.94),
-            normal_strength=0.65,
-            specular_ior=0.25,
-            weather_strength=0.18,
+            mapping_scale=(0.45, 0.45, 0.45),
+            tint_rgba=(0.82, 0.79, 0.73, 1.0),
+            tint_factor=0.68,
+            rough_range=(0.80, 0.95),
+            normal_strength=0.68,
+            specular_ior=0.24,
+            weather_strength=0.22,
+            ao_distance=0.60,
+            ao_factor=0.58,
+            z_damp_max=0.72,
+            z_damp_factor=0.44,
         )
         used_pbr.append("white_wall")
     else:
@@ -529,29 +671,49 @@ def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = Non
         bluestone = _build_pbr_material(
             "bluestone",
             cache["bluestone"],
-            mapping_scale=(0.52, 0.52, 0.52),
-            tint_rgba=(0.50, 0.56, 0.59, 1.0),
-            tint_factor=0.82,
-            rough_range=(0.58, 0.86),
-            normal_strength=0.95,
+            mapping_scale=(0.48, 0.48, 0.48),
+            tint_rgba=(0.32, 0.36, 0.39, 1.0),
+            tint_factor=0.88,
+            rough_range=(0.56, 0.86),
+            normal_strength=1.05,
             specular_ior=0.42,
-            weather_strength=0.22,
+            weather_strength=0.26,
+            ao_distance=0.50,
+            ao_factor=0.62,
+        )
+        # 深冷凿面青石（彻底替代原本刺眼的绿色豆腐块，兼容键名 moss_stone）
+        chiseled_stone = _build_pbr_material(
+            "moss_stone",
+            cache["bluestone"],
+            mapping_scale=(0.68, 0.68, 0.68),
+            tint_rgba=(0.24, 0.27, 0.29, 1.0),
+            tint_factor=0.92,
+            rough_range=(0.62, 0.88),
+            normal_strength=1.18,
+            specular_ior=0.38,
+            weather_strength=0.28,
+            ao_distance=0.40,
+            ao_factor=0.65,
+            subtle_moss=True,
         )
         used_pbr.append("bluestone")
     else:
-        bluestone = _create_bluestone_proc()
+        bluestone = _create_bluestone_proc("bluestone", dark_mult=1.0)
+        chiseled_stone = _create_bluestone_proc("moss_stone", dark_mult=0.72)
 
     if "old_wood" in cache:
         old_wood = _build_pbr_material(
             "old_wood",
             cache["old_wood"],
-            mapping_scale=(0.85, 0.85, 0.85),
-            tint_rgba=(0.45, 0.34, 0.24, 1.0),
-            tint_factor=0.82,
-            rough_range=(0.62, 0.86),
-            normal_strength=0.88,
+            mapping_scale=(0.38, 0.38, 0.38),
+            tint_rgba=(0.38, 0.28, 0.20, 1.0),
+            tint_factor=0.86,
+            rough_range=(0.60, 0.86),
+            normal_strength=0.92,
             specular_ior=0.35,
-            weather_strength=0.15,
+            weather_strength=0.18,
+            ao_distance=0.35,
+            ao_factor=0.58,
         )
         used_pbr.append("old_wood")
     else:
@@ -561,13 +723,15 @@ def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = Non
         dark_tile = _build_pbr_material(
             "dark_tile",
             cache["dark_tile"],
-            mapping_scale=(1.1, 1.1, 1.1),
-            tint_rgba=(0.14, 0.17, 0.20, 1.0),
-            tint_factor=0.95,
-            rough_range=(0.45, 0.72),
-            normal_strength=0.85,
+            mapping_scale=(1.05, 1.05, 1.05),
+            tint_rgba=(0.12, 0.145, 0.175, 1.0),
+            tint_factor=0.96,
+            rough_range=(0.44, 0.70),
+            normal_strength=0.88,
             specular_ior=0.48,
-            weather_strength=0.18,
+            weather_strength=0.20,
+            ao_distance=0.28,
+            ao_factor=0.60,
         )
         used_pbr.append("dark_tile")
     else:
@@ -578,13 +742,18 @@ def build_material_library(pbr_cache: Optional[Dict[str, Dict[str, Path]]] = Non
     return {
         "white_wall": white_wall,
         "bluestone": bluestone,
+        "moss_stone": chiseled_stone,
         "old_wood": old_wood,
         "dark_tile": dark_tile,
         "terracotta": _create_terracotta(),
         "dark_bronze": _create_dark_bronze(),
         "still_water": _create_still_water(),
         "interior_shadow": _create_interior_shadow(),
+        "window_paper": _create_window_paper(),
         "bamboo_green": _create_bamboo_green(),
         "leaf_green": _create_leaf_green(),
-        "moss_stone": _create_moss_stone(),
+        "soil_dark": _create_soil_dark(),
+        "fallen_leaf": _create_fallen_leaf(),
+        "pebble_stone": _create_pebble_stone(),
+        "grass_blade": _create_grass_blade(),
     }

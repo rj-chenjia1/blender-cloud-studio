@@ -1,4 +1,4 @@
-"""Colab 端到端调度脚本（v2.0）：唯一负责状态文件 status.txt 与完整日志 logs/last_run.log 回写。"""
+"""Colab 端到端调度脚本（v2.1）：多项目隔离调度，唯一负责项目 status.txt 与 logs/last_run.log 回写。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,13 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from modules.scene_utils import ensure_dir, get_active_preset, get_drive_paths, load_config
+from modules.scene_utils import (
+    ensure_dir,
+    get_active_preset,
+    get_drive_paths,
+    get_project_name,
+    load_config,
+)
 
 
 def _now_iso() -> str:
@@ -24,7 +30,6 @@ def _now_iso() -> str:
 
 
 def _write_text_durable(path: Path, content: str) -> None:
-    """持久化写入文本并调用 fsync，降低 Google Drive FUSE 异步延迟风险。"""
     ensure_dir(path.parent)
     with path.open("w", encoding="utf-8") as fh:
         fh.write(content)
@@ -85,9 +90,10 @@ def _write_error_status(status_file: Path, log_file: Path, message: str) -> None
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Blender 4.2 云端渲染端到端调度脚本（v2.0）")
+    parser = argparse.ArgumentParser(description="Blender 4.2 云端渲染端到端调度脚本（v2.1）")
     parser.add_argument("--config", default=None, help="自定义 config.json 路径")
     parser.add_argument("--drive-root", default=None, help="覆盖 Google Drive 根目录")
+    parser.add_argument("--project", default=None, help="覆盖项目名称（projects/<project>）")
     parser.add_argument("--mode", choices=["preview", "final"], default=None, help="覆盖渲染预设模式")
     parser.add_argument("--render-only", action="store_true", help="跳过建模，直接加载 world.blend 渲染")
     parser.add_argument("--sync-lighting", action="store_true", help="渲染/烘焙时同步刷新灯光模块")
@@ -101,11 +107,23 @@ def _parse_args() -> argparse.Namespace:
 def main() -> int:
     args = _parse_args()
     config = load_config(args.config, repo_root=_REPO_ROOT)
+    project_name = get_project_name(config, project_override=args.project)
     mode, _ = get_active_preset(config, mode_override=args.mode)
-    paths = get_drive_paths(config, drive_root_override=args.drive_root)
+    paths = get_drive_paths(config, drive_root_override=args.drive_root, project_override=project_name)
 
-    # 自动确保云盘标准目录齐全（含贴图缓存与 WebGL 导出目录）
-    for key in ("assets", "textures", "bin", "builds", "renders", "web", "logs"):
+    # 自动确保全局共享区与当前项目隔离区目录齐全
+    for key in (
+        "bin",
+        "shared_assets",
+        "textures",
+        "shared_models",
+        "inputs",
+        "project_assets",
+        "builds",
+        "renders",
+        "web",
+        "logs",
+    ):
         ensure_dir(paths[key])
 
     status_file = paths["status_file"]
@@ -127,9 +145,12 @@ def main() -> int:
         print(f"[runner] {err_msg}", file=sys.stderr)
         return 1
 
-    _write_text_durable(status_file, f"RENDERING | {_now_iso()} | mode={mode} | web={do_export_web}\n")
+    _write_text_durable(
+        status_file,
+        f"RENDERING | {_now_iso()} | project={project_name} | mode={mode} | web={do_export_web}\n",
+    )
 
-    common_script_args: List[str] = []
+    common_script_args: List[str] = ["--project", project_name]
     if args.config:
         common_script_args.extend(["--config", str(Path(args.config).resolve())])
     if args.drive_root:
@@ -194,7 +215,6 @@ def main() -> int:
 
             os.fsync(log_fh.fileno())
 
-        # 校验渲染清单与全部 PNG 成图落盘
         if not manifest_file.is_file():
             raise RuntimeError(f"未找到渲染清单文件: {manifest_file}")
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -209,7 +229,6 @@ def main() -> int:
                 raise RuntimeError(f"渲染输出图片不存在或为空: {img_path}")
             verified_paths.append(str(img_path))
 
-        # 校验 WebGL 产物落盘
         web_summary = ""
         if do_export_web:
             if not web_manifest_file.is_file():
@@ -225,7 +244,7 @@ def main() -> int:
 
         if hasattr(os, "sync"):
             os.sync()
-        done_line = f"DONE | {_now_iso()} | {', '.join(verified_paths)}{web_summary}\n"
+        done_line = f"DONE | {_now_iso()} | project={project_name} | {', '.join(verified_paths)}{web_summary}\n"
         _write_text_durable(status_file, done_line)
         print(f"[runner] 全部完成: {done_line.strip()}")
         return 0

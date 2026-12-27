@@ -15,8 +15,12 @@ __pycache__/
 *.tiff
 *.glb
 *.gltf
+*.obj
+*.fbx
 
-# 导出网页、日志与报告
+# 多项目隔离区、共享资产区与导出产物
+projects/
+shared_assets/
 web/
 *.log
 manifest.json

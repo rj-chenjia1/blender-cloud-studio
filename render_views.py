@@ -1,4 +1,4 @@
-"""入口 2（v2.0）：加载 world.blend、按需热更新机位/灯光、渲染激活机位及俯视检查图。
+"""入口 2（v2.1）：加载项目 world.blend、按需热更新机位/灯光、渲染激活机位及俯视检查图。
 
 注意：本脚本不直接写入 status.txt，生命周期状态统一由 colab/runner.py 维护。
 """
@@ -25,15 +25,17 @@ from modules.scene_utils import (
     ensure_repo_in_sys_path,
     get_active_preset,
     get_drive_paths,
+    get_project_name,
     load_config,
     parse_blender_script_args,
 )
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="加载 world.blend 并渲染激活机位")
+    parser = argparse.ArgumentParser(description="加载项目 world.blend 并渲染激活机位")
     parser.add_argument("--config", default=None, help="自定义 config.json 路径")
     parser.add_argument("--drive-root", default=None, help="覆盖 Google Drive 根目录")
+    parser.add_argument("--project", default=None, help="覆盖项目名称（projects/<project>）")
     parser.add_argument("--mode", default=None, help="覆盖渲染预设模式 (preview/final)")
     parser.add_argument("--sync-cameras", action="store_true", help="强制热更新 cameras.py 机位")
     parser.add_argument("--no-sync-cameras", action="store_true", help="跳过热更新机位")
@@ -48,13 +50,14 @@ def main() -> None:
     repo_root = ensure_repo_in_sys_path(__file__)
     args = _parse_args()
     config = load_config(args.config, repo_root=repo_root)
+    project_name = get_project_name(config, project_override=args.project)
     mode, preset = get_active_preset(config, mode_override=args.mode)
-    paths = get_drive_paths(config, drive_root_override=args.drive_root)
+    paths = get_drive_paths(config, drive_root_override=args.drive_root, project_override=project_name)
     world_blend = paths["world_blend"]
 
     if not world_blend.is_file():
         raise FileNotFoundError(
-            f"未找到工程文件 {world_blend}，请先执行 build_scene.py（勿传 --render-only）。"
+            f"未找到项目 '{project_name}' 的工程文件 {world_blend}，请先执行 build_scene.py（勿传 --render-only）。"
         )
 
     ensure_dir(paths["renders"])
@@ -82,7 +85,7 @@ def main() -> None:
         require_gpu=True,
     )
     print(
-        f"[render_views] 渲染配置 | mode={mode} | "
+        f"[render_views] project={project_name} | mode={mode} | "
         f"res={scene.render.resolution_x}x{scene.render.resolution_y} | "
         f"samples={scene.cycles.samples} | device={device_info['backend']} | "
         f"transform={device_info['view_transform']} / {device_info.get('look', '')} | "
@@ -127,7 +130,6 @@ def main() -> None:
             }
         )
 
-    # 快速输出俯视检查图（640x640, 24 spp）用于布局与穿模复核
     inspection_results: List[Dict[str, Any]] = []
     if bool(config.get("render_top_inspection", True)) and "cam_top" not in active_cameras:
         top_cam = bpy.data.objects.get("cam_top")
@@ -158,6 +160,7 @@ def main() -> None:
                 print(f"[render_views] 俯视检查图完成 | 耗时={elapsed:.2f}s")
 
     manifest: Dict[str, Any] = {
+        "project": project_name,
         "mode": mode,
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
         "samples": scene.cycles.samples,

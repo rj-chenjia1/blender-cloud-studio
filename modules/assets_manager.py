@@ -1,16 +1,16 @@
-"""Poly Haven CC0 PBR 贴图缓存管理器（纯标准库实现，原子下载至 Google Drive）。"""
+"""资产与缓存管理器（v2.1）：Poly Haven CC0 贴图缓存（兼容旧路径）+ 通用外部模型导入。"""
 
 from __future__ import annotations
 
 import json
+import math
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-_USER_AGENT = "blender-cloud-studio/2.0 (https://github.com/rj-chenjia1/blender-cloud-studio)"
+_USER_AGENT = "blender-cloud-studio/2.1 (https://github.com/rj-chenjia1/blender-cloud-studio)"
 
-# 材质名 -> Poly Haven CC0 候选资产 ID（首个失败时自动顺延备选）
 PBR_CANDIDATES: Dict[str, List[str]] = {
     "white_wall": ["plastered_wall", "rough_plasterbrick_05", "beige_wall_001"],
     "bluestone": ["stone_tile_wall", "cobblestone_floor_04", "pavement_02"],
@@ -18,12 +18,14 @@ PBR_CANDIDATES: Dict[str, List[str]] = {
     "dark_tile": ["clay_roof_tiles", "clay_roof_tiles_02"],
 }
 
-# Poly Haven files API 通道键名 -> 本地标准文件前缀
 _MAP_CHANNELS: Dict[str, str] = {
     "Diffuse": "diff",
     "Rough": "rough",
     "nor_gl": "nor_gl",
 }
+
+_MODEL_EXTS = (".glb", ".gltf", ".obj", ".fbx")
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".hdr", ".exr")
 
 
 def _find_cached_maps(mat_dir: Path) -> Dict[str, Path]:
@@ -85,27 +87,36 @@ def ensure_pbr_texture_cache(
     textures_root: Path,
     resolution: str = "2k",
     enabled: bool = True,
+    legacy_roots: Optional[List[Path]] = None,
 ) -> Dict[str, Dict[str, Path]]:
-    """确保核心材质的 Poly Haven CC0 PBR 贴图已缓存至 Drive。
-
-    网络失败或超时时仅打印告警并跳过，由 materials.py 自动回退至程序化材质，绝不阻塞构建。
-    """
+    """确保核心材质的 Poly Haven CC0 PBR 贴图已缓存（优先复用新目录与旧缓存目录）。"""
     if not enabled:
         print("[assets_manager] 已禁用 PBR 贴图缓存（use_pbr_textures=false），将使用程序化材质")
         return {}
 
     textures_root.mkdir(parents=True, exist_ok=True)
+    search_roots = [textures_root] + list(legacy_roots or [])
     result: Dict[str, Dict[str, Path]] = {}
 
     for mat_name, asset_ids in PBR_CANDIDATES.items():
-        mat_dir = textures_root / mat_name
-        cached = _find_cached_maps(mat_dir)
-        if "diff" in cached and "rough" in cached and "nor_gl" in cached:
-            print(f"[assets_manager] 命中缓存: {mat_name} ({', '.join(sorted(cached.keys()))})")
-            result[mat_name] = cached
+        # 先按顺序检查新共享缓存区和旧版缓存区，命中即直接复用（零重复下载）
+        hit_maps: Dict[str, Path] = {}
+        hit_from: Optional[Path] = None
+        for root in search_roots:
+            cached = _find_cached_maps(root / mat_name)
+            if "diff" in cached and "rough" in cached and "nor_gl" in cached:
+                hit_maps = cached
+                hit_from = root
+                break
+
+        if hit_maps:
+            tag = "共享缓存" if hit_from == textures_root else f"旧缓存({hit_from})"
+            print(f"[assets_manager] 命中{tag}: {mat_name} ({', '.join(sorted(hit_maps.keys()))})")
+            result[mat_name] = hit_maps
             continue
 
-        downloaded: Dict[str, Path] = dict(cached)
+        mat_dir = textures_root / mat_name
+        downloaded: Dict[str, Path] = dict(_find_cached_maps(mat_dir))
         for asset_id in asset_ids:
             api_url = f"https://api.polyhaven.com/files/{asset_id}"
             try:
@@ -140,3 +151,75 @@ def ensure_pbr_texture_cache(
             print(f"[assets_manager] 警告: {mat_name} 未获得 PBR 贴图，将回退程序化材质")
 
     return result
+
+
+def list_project_assets(project_assets_dir: Path) -> Dict[str, List[Path]]:
+    """按类型列出指定项目专属 assets/ 目录下的外部模型与贴图文件。"""
+    models: List[Path] = []
+    images: List[Path] = []
+    if project_assets_dir.is_dir():
+        for path in sorted(project_assets_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            ext = path.suffix.lower()
+            if ext in _MODEL_EXTS:
+                models.append(path)
+            elif ext in _IMAGE_EXTS:
+                images.append(path)
+    return {"models": models, "images": images}
+
+
+def import_external_asset(
+    filepath: Path,
+    collection: Any,
+    location: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rotation_deg: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    scale: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+    name_prefix: str = "",
+) -> List[Any]:
+    """导入外部 .glb/.gltf/.obj/.fbx 精细模型并移入目标集合，返回新增对象列表。"""
+    import bpy
+
+    if not filepath.is_file():
+        raise FileNotFoundError(f"外部模型文件不存在: {filepath}")
+
+    before_names = set(bpy.data.objects.keys())
+    ext = filepath.suffix.lower()
+    if ext in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=str(filepath))
+    elif ext == ".obj":
+        bpy.ops.wm.obj_import(filepath=str(filepath))
+    elif ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=str(filepath))
+    else:
+        raise ValueError(f"不支持的模型格式 '{ext}'，仅支持 {', '.join(_MODEL_EXTS)}")
+
+    imported: List[Any] = []
+    for name in sorted(set(bpy.data.objects.keys()) - before_names):
+        obj = bpy.data.objects[name]
+        # 从原集合解绑并移入指定目标集合
+        for old_col in list(obj.users_collection):
+            old_col.objects.unlink(obj)
+        collection.objects.link(obj)
+        if name_prefix and not obj.name.startswith(name_prefix):
+            obj.name = f"{name_prefix}_{obj.name}"
+        if obj.parent is None:
+            obj.location = (
+                obj.location.x + location[0],
+                obj.location.y + location[1],
+                obj.location.z + location[2],
+            )
+            obj.rotation_euler = (
+                obj.rotation_euler.x + math.radians(rotation_deg[0]),
+                obj.rotation_euler.y + math.radians(rotation_deg[1]),
+                obj.rotation_euler.z + math.radians(rotation_deg[2]),
+            )
+            obj.scale = (
+                obj.scale.x * scale[0],
+                obj.scale.y * scale[1],
+                obj.scale.z * scale[2],
+            )
+        imported.append(obj)
+
+    print(f"[assets_manager] 已导入外部模型 {filepath.name}（新增对象={len(imported)}）")
+    return imported

@@ -1,4 +1,4 @@
-"""多机位配置模块（v2.0）：优化构图，新增 cam_jar 水缸特写与 cam_top 俯视总览检查机位。"""
+"""多机位配置模块（v2.1）：微调全景构图，更好展现前景汀步、落叶、水缸翠竹与花窗层次。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ CAMERA_SPECS: List[Dict[str, Any]] = [
     {
         "name": "cam_wide",
         "label": "全景视角",
-        "location": (3.85, -2.95, 1.42),
-        "target": (-0.30, 1.85, 1.05),
+        "location": (3.90, -2.90, 1.38),
+        "target": (-0.35, 1.75, 1.02),
         "lens": 28.0,
         "sensor_width": 36.0,
         "clip_start": 0.1,
