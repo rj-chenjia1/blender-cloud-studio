@@ -1,0 +1,21 @@
+{
+  "drive_root": "/content/drive/MyDrive/blender_studio",
+  "mode": "preview",
+  "presets": {
+    "preview": {
+      "resolution": [1280, 720],
+      "samples": 64,
+      "use_adaptive_sampling": true,
+      "adaptive_threshold": 0.05
+    },
+    "final": {
+      "resolution": [1920, 1080],
+      "samples": 256,
+      "use_adaptive_sampling": true,
+      "adaptive_threshold": 0.01
+    }
+  },
+  "active_cameras": ["cam_wide", "cam_detail"],
+  "sync_cameras_on_render_only": true,
+  "sync_lighting_on_render_only": false
+}

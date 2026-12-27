@@ -1,0 +1,26 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Blender 工程与渲染产物（大文件统一存于 Google Drive）
+*.blend
+*.blend1
+*.blend2
+*.png
+*.jpg
+*.jpeg
+*.exr
+*.tif
+*.tiff
+
+# 运行日志与状态文件
+*.log
+manifest.json
+status.txt
+
+# 虚拟环境与系统文件
+.venv/
+venv/
+.DS_Store
+Thumbs.db
