@@ -391,6 +391,51 @@ class TestPreprocessCapture(unittest.TestCase):
         # 内部不透明区域保持不变
         self.assertEqual(out_arr[20, 20, :3].tolist(), [240, 180, 200])
 
+    def test_recover_consistent_base_mask_on_uniform_dark_backdrop(self) -> None:
+        w, h = 300, 400
+        rgb = np.full((h, w, 3), [65, 72, 80], dtype=np.uint8)
+        rgba = np.zeros((h, w, 4), dtype=np.uint8)
+
+        # 主体（已抠出）
+        rgb[60:335, 120:180] = [235, 200, 210]
+        rgba[60:335, 120:180, :3] = [235, 200, 210]
+        rgba[60:335, 120:180, 3] = 255
+
+        # 白色圆形底座（原图可见、alpha 故意漏抠）
+        yy, xx = np.ogrid[:h, :w]
+        base_circle = (((xx - 150) / 65.0) ** 2 + ((yy - 348) / 22.0) ** 2) <= 1.0
+        rgb[base_circle] = [242, 240, 236]
+
+        # 底部右侧不与主体连通的孤立亮斑（不应补回）
+        rgb[355:385, 245:275] = [242, 240, 236]
+
+        out_rgba, recovered_px = pre_mod._recover_consistent_base_mask(
+            Image.fromarray(rgb, mode="RGB"),
+            Image.fromarray(rgba, mode="RGBA"),
+        )
+        out_arr = np.array(out_rgba)
+        self.assertGreater(recovered_px, 1000)
+        # 底座左侧被补回且 RGB 为原始亮白色
+        self.assertEqual(int(out_arr[348, 105, 3]), 255)
+        self.assertGreater(int(out_arr[348, 105, 0]), 220)
+        # 孤立亮斑仍为透明
+        self.assertEqual(int(out_arr[370, 260, 3]), 0)
+
+    def test_recover_consistent_base_mask_skips_cluttered_backdrop(self) -> None:
+        rng = np.random.default_rng(42)
+        w, h = 300, 400
+        rgb = rng.integers(0, 255, size=(h, w, 3), dtype=np.uint8)
+        rgba = np.zeros((h, w, 4), dtype=np.uint8)
+        rgba[60:335, 120:180, :3] = rgb[60:335, 120:180]
+        rgba[60:335, 120:180, 3] = 255
+
+        out_rgba, recovered_px = pre_mod._recover_consistent_base_mask(
+            Image.fromarray(rgb, mode="RGB"),
+            Image.fromarray(rgba, mode="RGBA"),
+        )
+        self.assertEqual(recovered_px, 0)
+        self.assertTrue(np.array_equal(np.array(out_rgba), rgba))
+
 
 if __name__ == "__main__":
     unittest.main()

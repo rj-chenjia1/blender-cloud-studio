@@ -186,6 +186,113 @@ def _filter_subject_mask(rgba_img: Any) -> Any:
     return Image.fromarray(arr, mode="RGBA")
 
 
+def _recover_consistent_base_mask(rgb_img: Any, rgba_img: Any) -> Tuple[Any, int]:
+    """在均匀深色影棚布背景上，按 Lab 色差补回被模型漏抠/误吃一半的连通白色底座。"""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    rgb_arr = np.array(rgb_img.convert("RGB"))
+    rgba_arr = np.array(rgba_img.convert("RGBA"), copy=True)
+    alpha = rgba_arr[:, :, 3]
+    h, w = alpha.shape
+
+    # 采样中下部左右两侧背景带（排除前景像素）
+    y_bg0, y_bg1 = int(0.45 * h), int(0.85 * h)
+    x_left_end = int(0.14 * w)
+    x_right_start = int(0.86 * w)
+
+    left_mask = alpha[y_bg0:y_bg1, :x_left_end] < 8
+    right_mask = alpha[y_bg0:y_bg1, x_right_start:] < 8
+
+    lab = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2LAB).astype(np.float32)
+    samples_l = lab[y_bg0:y_bg1, :x_left_end][left_mask]
+    samples_r = lab[y_bg0:y_bg1, x_right_start:][right_mask]
+    if samples_l.size == 0 and samples_r.size == 0:
+        return rgba_img.convert("RGBA"), 0
+    if samples_l.size == 0:
+        samples = samples_r
+    elif samples_r.size == 0:
+        samples = samples_l
+    else:
+        samples = np.concatenate([samples_l, samples_r], axis=0)
+
+    if samples.shape[0] < 2000:
+        return rgba_img.convert("RGBA"), 0
+
+    bg_med = np.median(samples, axis=0)
+    bg_dist = np.linalg.norm(samples - bg_med[None, :], axis=1)
+    p95 = float(np.percentile(bg_dist, 95))
+    # 杂乱/非均匀背景直接跳过，绝不误拉背景
+    if p95 >= 48.0:
+        return rgba_img.convert("RGBA"), 0
+
+    subj_mask = (alpha >= 128).astype(np.uint8)
+    ys, xs = np.where(subj_mask > 0)
+    if xs.size == 0:
+        return rgba_img.convert("RGBA"), 0
+
+    sx0, sx1 = int(xs.min()), int(xs.max()) + 1
+    sy0, sy1 = int(ys.min()), int(ys.max()) + 1
+
+    y_start = max(int(sy0 + 0.72 * (sy1 - sy0)), int(0.75 * h))
+    x_start = max(0, sx0 - int(0.25 * w))
+    x_end = min(w, sx1 + int(0.25 * w))
+    if y_start >= h or x_start >= x_end:
+        return rgba_img.convert("RGBA"), 0
+
+    dist = np.linalg.norm(lab - bg_med[None, None, :], axis=2)
+    t_hi = max(55.0, p95 * 1.75)
+    t_lo = max(35.0, t_hi - 16.0)
+
+    cand = np.zeros((h, w), dtype=np.uint8)
+    cand[y_start:h, x_start:x_end] = (dist[y_start:h, x_start:x_end] > t_hi).astype(np.uint8)
+
+    k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, k5)
+    cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, k5)
+
+    k11 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    near_subject = cv2.dilate(subj_mask, k11)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
+    kept = np.zeros((h, w), dtype=np.uint8)
+    kept_any = False
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area < 500:
+            continue
+        x_l = int(stats[lbl, cv2.CC_STAT_LEFT])
+        x_r = x_l + int(stats[lbl, cv2.CC_STAT_WIDTH])
+        if x_l <= 2 or x_r >= (w - 2):
+            continue
+        comp = (labels == lbl).astype(np.uint8)
+        if np.any((comp & near_subject) > 0):
+            kept |= comp
+            kept_any = True
+
+    if not kept_any:
+        return rgba_img.convert("RGBA"), 0
+
+    k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    interior = cv2.erode(kept, k3)
+    rim_ring = (cv2.dilate(kept, k5) > 0) & (interior == 0)
+
+    recovered_alpha = np.zeros((h, w), dtype=np.uint8)
+    recovered_alpha[interior > 0] = 255
+    ramp = np.clip((dist - t_lo) / max(t_hi - t_lo, 1.0) * 255.0, 0.0, 255.0).astype(np.uint8)
+    recovered_alpha[rim_ring] = ramp[rim_ring]
+
+    gain_mask = recovered_alpha > alpha
+    recovered_px = int(np.sum(gain_mask))
+    if recovered_px == 0:
+        return rgba_img.convert("RGBA"), 0
+
+    rgba_arr[:, :, :3] = np.where(gain_mask[:, :, None], rgb_arr, rgba_arr[:, :, :3])
+    rgba_arr[:, :, 3] = np.maximum(alpha, recovered_alpha)
+    return Image.fromarray(rgba_arr, mode="RGBA"), recovered_px
+
+
 def _defringe_rgba(rgba_img: Any) -> Tuple[Any, int]:
     """轻微去边缘杂色溢出：仅在半透明边缘带向近邻不透明前景色轻度回拉，保留内部与发环通透感。"""
     import cv2
@@ -416,6 +523,7 @@ def _process_single_view(
 
     rgba_raw = remove(rgb_img, session=session)
     rgba_kept = _filter_subject_mask(rgba_raw)
+    rgba_kept, base_recovered_px = _recover_consistent_base_mask(rgb_img, rgba_kept)
     rgba_clean, defringe_px = _defringe_rgba(rgba_kept)
     out_rgb, geo_meta = _center_and_composite(
         rgba_clean,
@@ -445,6 +553,7 @@ def _process_single_view(
         "output": f"02_preprocessed/mv_{view_key}.png",
         "output_size": [canvas_size, canvas_size],
         "output_size_bytes": dst_png.stat().st_size,
+        "base_recovered_pixels": base_recovered_px,
         "defringe_pixels_adjusted": defringe_px,
         "elapsed_sec": round(elapsed, 3),
         **geo_meta,
@@ -622,7 +731,8 @@ def preprocess_object_multiview(
                     _log_line(
                         local_log,
                         f"完成 mv_{view_key}: fill={rep['fg_fill_ratio_output']}, "
-                        f"sharp={rep['sharpness_laplacian']}, defringe_px={rep['defringe_pixels_adjusted']}, "
+                        f"sharp={rep['sharpness_laplacian']}, base_px={rep['base_recovered_pixels']}, "
+                        f"defringe_px={rep['defringe_pixels_adjusted']}, "
                         f"elapsed={rep['elapsed_sec']}s",
                     )
                     gc.collect()
