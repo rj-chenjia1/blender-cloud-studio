@@ -211,3 +211,61 @@ subprocess.run([
     "--drive-root", str(DRIVE_ROOT),
 ], check=True)
 ```
+
+## 9. 加餐：电影级棚拍静帧 Hero Render（Blender 5.3 Cycles）
+
+- `colab/blender_hero_shot.py`：只读载入 `04_blender/prop_final.glb`（绝不修改导出物），严禁 `PIL` 与 EEVEE；搭建 Poly Haven `black_walnut_veneer_01` 2K 深胡桃木微倒角桌面（失败自动回退程序化木纹）+ 平滑弧形暗暖灰/暗蓝背景幕；离线 Cycles 内存中重塑 `Material_0` 质感（`MapRange[0.60..0.76 -> 0.38..0.78]` + `Coat Weight: 0.18 / Roughness: 0.35` + `Subsurface Weight: 0.04 / Scale: 0.004m`）；三点戏剧光（HDRI `0.28` 底光 + 暖白窄角主光 `2.8W` + 冷白/微青高轮廓 Rim 光 `7.5W` + 眉眼低位弱补光 `0.45W`）；`85mm` `f/2.4`（锁焦眉眼 `(0, -0.016, 0.181)`）、`1440×1800`、`AgX - Medium High Contrast`、Blender 5.3 新合成器节点树（`Fog Glow` + 轻微冷暗暖亮色平衡 + 极弱暗角）。
+
+## 10. Colab GPU 手动复跑 Hero Render 单元（128 spp，约 15 秒）
+
+```python
+import os
+import subprocess
+import time
+from pathlib import Path
+from google.colab import drive, runtime
+
+BRANCH = "main"
+PROJECT_ID = "prop_bunny_v2"
+DRIVE_ROOT = Path("/content/drive/MyDrive/blender_studio")
+REPO_URL = "https://github.com/rj-chenjia1/blender-cloud-studio.git"
+REPO_DIR = Path("/content/blender-cloud-studio")
+BLENDER_DIR = Path("/content/blender")
+BLENDER_BIN = BLENDER_DIR / "blender"
+AUTO_DISCONNECT = False
+
+try:
+    drive.mount("/content/drive", force_remount=False)
+    if (REPO_DIR / ".git").is_dir():
+        subprocess.run(["git", "-C", str(REPO_DIR), "fetch", "origin", BRANCH], check=True)
+        subprocess.run(["git", "-C", str(REPO_DIR), "checkout", "-B", BRANCH, f"origin/{BRANCH}"], check=True)
+        subprocess.run(["git", "-C", str(REPO_DIR), "reset", "--hard", f"origin/{BRANCH}"], check=True)
+    else:
+        subprocess.run(["git", "clone", "-b", BRANCH, REPO_URL, str(REPO_DIR)], check=True)
+
+    subprocess.run([
+        "python3", str(REPO_DIR / "colab" / "setup_v2.py"),
+        "--drive-root", str(DRIVE_ROOT),
+        "--blender-dir", str(BLENDER_DIR),
+        "--project", PROJECT_ID,
+        "--skip-pip",
+    ], check=True)
+
+    subprocess.run([
+        str(BLENDER_BIN), "--background", "--python-exit-code", "1",
+        "--python", str(REPO_DIR / "colab" / "blender_hero_shot.py"),
+        "--",
+        "--project", PROJECT_ID,
+        "--drive-root", str(DRIVE_ROOT),
+        "--res-x", "1440",
+        "--res-y", "1800",
+        "--samples", "128",
+        "--out-name", "hero_shot_r1.png",
+    ], check=True)
+finally:
+    if hasattr(os, "sync"):
+        os.sync()
+    time.sleep(10)
+    if AUTO_DISCONNECT:
+        runtime.unassign()
+```
