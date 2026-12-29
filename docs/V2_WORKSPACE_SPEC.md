@@ -103,3 +103,78 @@ finally:
     if AUTO_DISCONNECT:
         runtime.unassign()
 ```
+
+## 5. 步骤 2/3 新增模块清单（单品质感校准、导出瘦身与硬指标质检）
+
+- `colab/fetch_polyhaven_hdri.py`：附带合规 User-Agent（`blender-cloud-studio/2.4`）从 Poly Haven API 拉取默认影棚 HDRI（`studio_small_09`，2K）缓存至 `00_shared/hdri/`；已缓存直接跳过，拉取失败优雅降级不阻断。
+- `colab/blender_prop_pipeline.py`（Blender 5.3 Python，零 `PIL` 依赖）：导入 `03_generated/bunny_raw_v1.glb` 至 `EXPORT_MESH` 集合，按 `target_height_m: 0.23` 缩放、X/Y 居中、底面精准落地至 `Z=0`；纯 `image.pixels` + `numpy` 统计 Roughness（中位数 ≥ 0.45 跳过强压防石膏感）；`QC_ONLY` 隔离创建 `Z=0` Shadow Catcher；锁定 Cycles GPU（OPTIX 自动降级 CUDA，禁用 EEVEE）+ `AgX`；强制 Draco + `WEBP` 导出 `04_blender/prop_final.glb`（>25 MB 仅报告提示，不擅自减面）；渲染 5 机位透明通道并合成中性灰 `#808080` 诊断拼图 `05_renders_qc/render_qc_r1.jpg`（宽 ≤ 1920，JPEG 质量 82）。
+- `colab/qc_hard_checks.py`（Blender 5.3 Python，零 `PIL` 依赖）：重新导入 `04_blender/prop_final.glb`，执行底面接地（±2mm）、Shadow Catcher 排除与 5 机位射线首击无遮挡硬红线检查，并基于透明 Alpha 前景掩码输出纯白(>250)/纯黑(<5)曝光软提示至 `04_blender/hard_qc.json`。
+
+## 6. Colab V2 Step 2 直接粘贴执行单元（GPU 运行时）
+
+```python
+import os
+import subprocess
+import time
+from pathlib import Path
+from google.colab import drive, runtime
+
+BRANCH = "main"
+PROJECT_ID = "prop_bunny_v2"
+DRIVE_ROOT = Path("/content/drive/MyDrive/blender_studio")
+REPO_URL = "https://github.com/rj-chenjia1/blender-cloud-studio.git"
+REPO_DIR = Path("/content/blender-cloud-studio")
+BLENDER_DIR = Path("/content/blender")
+BLENDER_BIN = BLENDER_DIR / "blender"
+AUTO_DISCONNECT = True
+
+try:
+    drive.mount("/content/drive", force_remount=False)
+
+    if (REPO_DIR / ".git").is_dir():
+        subprocess.run(["git", "-C", str(REPO_DIR), "fetch", "origin", BRANCH], check=True)
+        subprocess.run(["git", "-C", str(REPO_DIR), "checkout", "-B", BRANCH, f"origin/{BRANCH}"], check=True)
+        subprocess.run(["git", "-C", str(REPO_DIR), "reset", "--hard", f"origin/{BRANCH}"], check=True)
+    else:
+        subprocess.run(["git", "clone", "-b", BRANCH, REPO_URL, str(REPO_DIR)], check=True)
+
+    # 1) 确保 Blender 5.3 就绪（优先复用 00_shared/tools/ 缓存包）
+    subprocess.run([
+        "python3", str(REPO_DIR / "colab" / "setup_v2.py"),
+        "--drive-root", str(DRIVE_ROOT),
+        "--blender-dir", str(BLENDER_DIR),
+        "--project", PROJECT_ID,
+        "--skip-pip",
+    ], check=True)
+
+    # 2) 拉取并缓存 Poly Haven 2K 影棚 HDRI（studio_small_09）
+    subprocess.run([
+        "python3", str(REPO_DIR / "colab" / "fetch_polyhaven_hdri.py"),
+        "--project", PROJECT_ID,
+        "--drive-root", str(DRIVE_ROOT),
+    ], check=True)
+
+    # 3) Blender 5.3 无头标准化、Roughness 校准、Draco+WebP 导出与 5 机位 Cycles QC 渲染
+    subprocess.run([
+        str(BLENDER_BIN), "--background", "--python-exit-code", "1",
+        "--python", str(REPO_DIR / "colab" / "blender_prop_pipeline.py"),
+        "--",
+        "--project", PROJECT_ID,
+        "--drive-root", str(DRIVE_ROOT),
+    ], check=True)
+
+    # 4) 客观硬指标质检（接地 ±2mm、排除 Shadow Catcher、5 机位射线无遮挡、前景曝光 WARN）
+    subprocess.run([
+        str(BLENDER_BIN), "--background", "--python-exit-code", "1",
+        "--python", str(REPO_DIR / "colab" / "qc_hard_checks.py"),
+        "--",
+        "--project", PROJECT_ID,
+        "--drive-root", str(DRIVE_ROOT),
+    ], check=True)
+finally:
+    if hasattr(os, "sync"):
+        os.sync()
+    time.sleep(10)
+    if AUTO_DISCONNECT:
+        runtime.unassign()
+```
