@@ -1,0 +1,170 @@
+schema_version: '3.0'
+library_id: v3_scene_presets
+
+presets:
+  sunlit_walnut_desk:
+    display_name: Afternoon Venetian-Blinds Walnut Desk
+    description: Warm 4800K afternoon sun passing through physical venetian blinds onto a dark walnut desk and warm dark-gray plaster wall, framed with bokeh desk props and subtle dust volume.
+
+    desk:
+      pbr_id: black_walnut_veneer_01
+      pbr_resolution: 2k
+      width_m: 1.60
+      depth_m: 1.18
+      thickness_m: 0.045
+      center_y_m: 0.03
+      uv_scale: 3.4
+      albedo_value: 0.38
+      albedo_saturation: 1.12
+      roughness_min: 0.17
+      roughness_max: 0.35
+      coat_weight: 0.36
+      coat_roughness: 0.14
+      normal_strength: 0.55
+
+    wall:
+      pbr_id: plaster_grey_04
+      pbr_resolution: 2k
+      y_m: 0.62
+      width_m: 2.60
+      height_m: 1.50
+      uv_scale: 2.2
+      albedo_value: 0.32
+      albedo_saturation: 0.90
+      tint_rgb: [1.00, 0.95, 0.89]
+      roughness_min: 0.72
+      roughness_max: 0.92
+      normal_strength: 0.42
+      baseboard_height_m: 0.055
+      baseboard_depth_m: 0.016
+
+    blinds:
+      window_x_m: 0.56
+      window_center_y_m: 0.14
+      window_center_z_m: 0.46
+      opening_width_y_m: 0.92
+      opening_height_z_m: 0.88
+      frame_thickness_m: 0.042
+      slat_width_m: 0.036
+      slat_pitch_m: 0.064
+      slat_tilt_deg: -16.0
+      slat_z_offset_m: 0.024
+      slat_thickness_m: 0.0022
+      slat_color: [0.22, 0.20, 0.18]
+      slat_roughness: 0.48
+      wall_color: [0.09, 0.085, 0.08]
+
+    lighting:
+      world_color: [0.042, 0.052, 0.072]
+      world_strength: 0.24
+      sun:
+        temperature_k: 4800.0
+        angle_deg: 1.6
+        energy: 7.2
+        elevation_deg: 22.0
+        azimuth_deg: 56.0
+      window_sky_area:
+        energy: 2.3
+        color: [0.74, 0.86, 1.0]
+        location: [0.50, -0.10, 0.36]
+        target: [-0.02, 0.02, 0.14]
+        size_x: 0.62
+        size_y: 0.56
+        spread_deg: 95.0
+      room_bounce_area:
+        energy: 0.78
+        color: [0.86, 0.90, 1.0]
+        location: [-0.46, -0.36, 0.20]
+        target: [0.0, 0.0, 0.15]
+        size_x: 0.72
+        size_y: 0.52
+        spread_deg: 115.0
+
+    props:
+      potted_plant:
+        asset_id: potted_plant_04
+        resolution: 1k
+        target_height_m: 0.175
+        location: [-0.235, 0.39, 0.0]
+        rotation_z_deg: 28.0
+      book_set:
+        asset_id: book_encyclopedia_set_01
+        resolution: 1k
+        target_height_m: 0.155
+        location: [-0.21, 0.49, 0.0]
+        rotation_z_deg: -16.0
+      glass_tumbler:
+        type: procedural_glass_tumbler
+        radius_bottom_m: 0.030
+        radius_top_m: 0.036
+        height_m: 0.105
+        wall_thickness_m: 0.0038
+        water_fill_ratio: 0.64
+        location: [0.105, 0.21, 0.0]
+        ior: 1.51
+        roughness: 0.02
+
+    atmosphere:
+      enabled: true
+      volume_density: 0.0055
+      anisotropy: 0.65
+      color: [1.0, 0.94, 0.85]
+      x_min_m: -0.45
+      x_max_m: 0.54
+      y_min_m: -0.36
+      y_max_m: 0.58
+      z_min_m: 0.005
+      z_max_m: 0.65
+
+    render:
+      samples_final: 192
+      samples_draft: 24
+      draft_max_dim: 640
+      adaptive_threshold: 0.015
+      max_bounces: 12
+      diffuse_bounces: 4
+      glossy_bounces: 6
+      transmission_bounces: 10
+      volume_bounces: 2
+      transparent_max_bounces: 8
+      view_transform: AgX
+      look: AgX - Medium High Contrast
+      exposure: 0.12
+      gamma: 1.0
+      highlight_threshold_250_max_pct: 2.0
+      draft_jpeg_quality: 85
+
+    compositor:
+      enabled: true
+      glare_threshold: 2.40
+      glare_strength: 0.10
+      glare_size: 0.50
+      color_balance_factor: 0.35
+      lift: [0.985, 0.992, 1.010]
+      gamma: [1.0, 1.0, 1.0]
+      gain: [1.022, 1.006, 0.980]
+      vignette_strength: 0.10
+
+    cameras:
+      hero:
+        output_name: hero_scene_v3.png
+        label: HERO 85MM F2.0
+        res_x: 1440
+        res_y: 1800
+        lens_mm: 85.0
+        fstop: 2.0
+        location: [0.16, -0.71, 0.116]
+        target: [0.005, 0.020, 0.116]
+        focus: [0.0, -0.016, 0.181]
+        aperture_blades: 7
+      macro:
+        output_name: macro_lookdev_v3.png
+        label: MACRO 105MM F2.8
+        res_x: 1440
+        res_y: 1440
+        lens_mm: 105.0
+        fstop: 2.8
+        location: [0.105, -0.425, 0.174]
+        target: [-0.002, -0.002, 0.168]
+        focus: [0.0, -0.016, 0.181]
+        aperture_blades: 7

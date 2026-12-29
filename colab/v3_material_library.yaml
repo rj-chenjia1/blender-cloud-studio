@@ -1,0 +1,154 @@
+schema_version: '3.0'
+library_id: v3_figurine_lookdev
+description: V3 hybrid physical lookdev library for 0.23m painted PVC figurines (Path A per-part binding and Path B single-mesh linear-HSV + 3D spatial mask mixing).
+
+defaults:
+  target_height_m: 0.23
+  front_axis: -Y
+  specular_ior_level: 0.50
+  roughness_fallback: 0.55
+
+materials:
+  amber_resin:
+    display_name: Translucent Amber Resin Hair Ring
+    keywords: [amber, halo, ring, hair_ring, resin, ornament]
+    transmission_weight: 0.85
+    ior: 1.54
+    roughness: 0.10
+    coat_weight: 0.35
+    coat_roughness: 0.06
+    coat_ior: 1.54
+    specular_ior_level: 0.58
+    absorption_tint: [0.95, 0.50, 0.08]
+    tint_mix: 0.55
+    volume_density: 45.0
+    albedo_saturation_scale: 1.18
+    albedo_value_scale: 0.92
+    mask:
+      h_min: 0.055
+      h_max: 0.155
+      h_feather: 0.008
+      s_min: 0.65
+      s_feather: 0.05
+      v_min: 0.35
+      v_feather: 0.05
+      z_min_m: 0.140
+      z_feather_m: 0.004
+
+  skin_sss:
+    display_name: Painted Figurine Skin with Micro-Scale Random Walk SSS
+    keywords: [skin, face, leg, legs, thigh, hand, hands, arm, arms, head_skin]
+    subsurface_method: RANDOM_WALK
+    subsurface_weight: 0.14
+    subsurface_scale: 0.0025
+    subsurface_radius: [1.0, 0.42, 0.30]
+    roughness: 0.46
+    roughness_min: 0.42
+    roughness_max: 0.52
+    coat_weight: 0.12
+    coat_roughness: 0.32
+    coat_ior: 1.48
+    specular_ior_level: 0.48
+    albedo_saturation_scale: 1.02
+    albedo_value_scale: 0.94
+    legs_band:
+      z_min_m: 0.038
+      z_max_m: 0.113
+      h_min: 0.025
+      h_max: 0.105
+      s_min: 0.24
+      s_max: 0.52
+      v_min: 0.45
+    face_band:
+      z_min_m: 0.164
+      z_max_m: 0.192
+      abs_x_max_m: 0.018
+      y_max_m: -0.010
+      h_min: 0.020
+      h_max: 0.105
+      s_min: 0.16
+      s_max: 0.48
+      v_min: 0.45
+    hands_band:
+      z_min_m: 0.192
+      z_max_m: 0.228
+      y_max_m: 0.005
+      h_min: 0.030
+      h_max: 0.095
+      s_min: 0.24
+      s_max: 0.52
+      v_min: 0.45
+
+  eye_gloss:
+    display_name: Wet Clearcoat Eye Highlights
+    keywords: [eye, eyes, pupil, iris, cornea]
+    coat_weight: 0.90
+    coat_roughness: 0.05
+    coat_ior: 1.52
+    roughness: 0.08
+    specular_ior_level: 0.62
+    albedo_saturation_scale: 1.08
+    albedo_value_scale: 0.95
+    mask:
+      z_min_m: 0.1765
+      z_max_m: 0.1875
+      abs_x_max_m: 0.0145
+      y_max_m: -0.0115
+      dark_v_max: 0.46
+      iris_s_min: 0.48
+      iris_h_high_min: 0.90
+      iris_h_low_max: 0.03
+
+  fabric_matte:
+    display_name: Matte Hoodie and Fabric with Micro-Weave Bump
+    keywords: [hoodie, cloth, fabric, shirt, sweater, sock, socks, bag, shoe, shoes, cap, hat]
+    roughness: 0.83
+    roughness_min: 0.78
+    roughness_max: 0.88
+    sheen_weight: 0.18
+    sheen_roughness: 0.65
+    coat_weight: 0.0
+    coat_roughness: 0.50
+    specular_ior_level: 0.34
+    micro_bump_noise_scale: 680.0
+    micro_bump_wave_scale: 440.0
+    micro_bump_strength: 0.075
+    micro_bump_distance: 0.0004
+    albedo_saturation_scale: 1.0
+    albedo_value_scale: 0.88
+
+  pink_hair:
+    display_name: Satin Semi-Matte Pink Twin-Tails
+    keywords: [hair, twintail, ponytail, bangs, pink_hair]
+    roughness: 0.40
+    roughness_min: 0.36
+    roughness_max: 0.46
+    coat_weight: 0.22
+    coat_roughness: 0.28
+    coat_ior: 1.50
+    subsurface_weight: 0.02
+    subsurface_scale: 0.0020
+    specular_ior_level: 0.52
+    albedo_saturation_scale: 1.04
+    albedo_value_scale: 0.96
+    mask:
+      h_high_min: 0.91
+      h_low_max: 0.025
+      s_min: 0.24
+      v_min: 0.35
+      back_y_min_m: 0.004
+      upper_z_min_m: 0.180
+
+  acrylic_base:
+    display_name: Satin Acrylic Display Pedestal
+    keywords: [base, pedestal, stand, platform, disc]
+    roughness: 0.22
+    coat_weight: 0.55
+    coat_roughness: 0.12
+    coat_ior: 1.50
+    specular_ior_level: 0.55
+    albedo_saturation_scale: 0.85
+    albedo_value_scale: 0.84
+    mask:
+      z_max_m: 0.0112
+      z_feather_m: 0.0012
