@@ -46,7 +46,7 @@
    - 硬门禁：双机位纯白过曝（`>250`）像素占比均 `< 2.0%`。
 
 2. **Colab GPU 一键出大片（OPTIX/CUDA）**：
-   - 打开 `colab/V3_Realistic_Render.ipynb`，选择 GPU 运行时（T4/L4/A100），确认 `PROJECT_ID`、`PRESET_NAME`、`SAMPLES`（默认 `192`）后顺序运行 4 个单元。
+   - 打开 `colab/V3_Realistic_Render.ipynb`，选择 GPU 运行时（T4/L4/A100），确认 `PROJECT_ID`、`PRESET_NAME`、`SAMPLES`（默认 `192`）后点击唯一运行按钮一键跑完（或顶部 **▷ 全部运行**）。
    - 产物：`05_renders_qc/hero_scene_v3.png`（`1440×1800`, `85mm`, `f/2.0`）与 `05_renders_qc/macro_lookdev_v3.png`（`1440×1440`, `105mm`, `f/2.8`）。
 
 ---

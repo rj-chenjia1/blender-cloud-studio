@@ -120,11 +120,10 @@ class TestV3ConfigsAndStaticGuards(unittest.TestCase):
         nb = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
         self.assertEqual(nb["nbformat"], 4)
         self.assertEqual(nb["metadata"]["accelerator"], "GPU")
-        all_code = "\n".join(
-            "".join(cell.get("source", []))
-            for cell in nb["cells"]
-            if cell.get("cell_type") == "code"
-        )
+        code_cells = [cell for cell in nb["cells"] if cell.get("cell_type") == "code"]
+        self.assertEqual(len(code_cells), 1, msg="Colab notebook must be merged into 1 single one-click code cell")
+        self.assertEqual(code_cells[0].get("metadata", {}).get("cellView"), "form")
+        all_code = "\n".join("".join(cell.get("source", [])) for cell in code_cells)
         self.assertIn("nvidia-smi", all_code)
         self.assertIn("v3_scene_builder.py", all_code)
         self.assertIn("os.sync()", all_code)
