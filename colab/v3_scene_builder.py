@@ -987,6 +987,8 @@ def _setup_blender53_compositor(scene: Any, cfg: Dict[str, Any], res_x: int, res
     import bpy
 
     scene.render.use_compositing = True
+    if hasattr(scene.render, "compositor_device"):
+        scene.render.compositor_device = "CPU"
     old_ng = getattr(scene, "compositing_node_group", None)
     if old_ng is not None:
         scene.compositing_node_group = None
