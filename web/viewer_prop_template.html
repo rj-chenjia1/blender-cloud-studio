@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>__PAGE_TITLE__</title>
+  <link rel="icon" href="data:," />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+    }
+    body.theme-light {
+      background: #d8dce2;
+      color: #1f242d;
+      --panel-bg: rgba(250, 251, 253, 0.78);
+      --panel-border: rgba(25, 32, 44, 0.14);
+      --panel-text: #1f242d;
+      --panel-sub: #535d6e;
+      --btn-hover: rgba(25, 32, 44, 0.08);
+      --accent: #d96b96;
+      --accent-text: #ffffff;
+    }
+    body.theme-dark {
+      background: #242730;
+      color: #f0f2f5;
+      --panel-bg: rgba(26, 29, 36, 0.76);
+      --panel-border: rgba(255, 255, 255, 0.14);
+      --panel-text: #eef1f5;
+      --panel-sub: #a9b2c1;
+      --btn-hover: rgba(255, 255, 255, 0.11);
+      --accent: #f08ab0;
+      --accent-text: #1b1116;
+    }
+    body.theme-white {
+      background: #f6f7f9;
+      color: #1f242d;
+      --panel-bg: rgba(255, 255, 255, 0.84);
+      --panel-border: rgba(25, 32, 44, 0.12);
+      --panel-text: #1f242d;
+      --panel-sub: #5b6575;
+      --btn-hover: rgba(25, 32, 44, 0.07);
+      --accent: #d96b96;
+      --accent-text: #ffffff;
+    }
+
+    #canvas-wrap {
+      position: fixed;
+      inset: 0;
+    }
+
+    /* 零 RenderTarget 额外开销的纯 CSS 轻量光学后期（柔边暗角 + 极低噪点） */
+    #postfx-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 4;
+      background: radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(12,15,22,0.18) 100%);
+      transition: opacity 0.2s ease;
+    }
+    #postfx-grain {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+      opacity: 0.025;
+      background-repeat: repeat;
+      transition: opacity 0.2s ease;
+    }
+    body.postfx-off #postfx-vignette,
+    body.postfx-off #postfx-grain {
+      opacity: 0;
+    }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(24, 27, 34, 0.90);
+      color: #f3f5f8;
+      z-index: 30;
+      padding: 24px;
+      text-align: center;
+    }
+    #loading.hidden { display: none; }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border: 3px solid rgba(255,255,255,0.2);
+      border-top-color: #f08ab0;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #loading-detail {
+      max-width: 520px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: #cfd5df;
+    }
+
+    .hud-panel {
+      position: fixed;
+      z-index: 12;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      color: var(--panel-text);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+    }
+
+    #info-card {
+      top: 14px;
+      left: 14px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 12px;
+      line-height: 1.6;
+      max-width: 310px;
+    }
+    #info-card strong { font-size: 13px; display: block; margin-bottom: 2px; }
+    #info-meta { color: var(--panel-sub); }
+    #info-warn { color: #c96420; margin-top: 3px; font-size: 11px; display: none; }
+    body.theme-dark #info-warn { color: #ffb377; }
+
+    #control-panel {
+      top: 14px;
+      right: 14px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 215px;
+    }
+    .ctrl-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ctrl-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--panel-sub);
+      font-size: 11px;
+    }
+    .bg-group, .toggle-group {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .mini-btn {
+      border: 1px solid var(--panel-border);
+      background: transparent;
+      color: var(--panel-text);
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .mini-btn:hover { background: var(--btn-hover); }
+    .mini-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    #exposure-slider {
+      width: 100%;
+      accent-color: #d96b96;
+      cursor: pointer;
+    }
+
+    #cam-bar {
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 999px;
+      max-width: calc(100vw - 24px);
+    }
+    #cam-bar button {
+      border: none;
+      background: transparent;
+      color: var(--panel-text);
+      padding: 7px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 12px;
+      white-space: nowrap;
+      transition: all 0.18s ease;
+    }
+    #cam-bar button:hover { background: var(--btn-hover); }
+    #cam-bar button.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/build/three.module.js",
+      "three/addons/": "./vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body class="theme-light">
+  <div id="canvas-wrap"></div>
+  <div id="postfx-vignette"></div>
+  <div id="postfx-grain"></div>
+
+  <div id="loading">
+    <div class="spinner" id="loading-spinner"></div>
+    <div id="loading-title">正在加载离线 3D 展台...</div>
+    <div id="loading-detail">首次解压高模与 WebP 贴图约需 1-3 秒</div>
+  </div>
+
+  <div id="info-card" class="hud-panel">
+    <strong id="project-title">__PAGE_TITLE__</strong>
+    <div id="info-meta">左键旋转 · 滚轮缩放 · 右键平移</div>
+    <div id="info-warn"></div>
+  </div>
+
+  <div id="control-panel" class="hud-panel">
+    <div class="ctrl-row">
+      <div class="ctrl-label"><span>背景模式</span></div>
+      <div class="bg-group">
+        <button class="mini-btn" data-bg="dark">深灰棚拍</button>
+        <button class="mini-btn active" data-bg="light">浅灰柔光</button>
+        <button class="mini-btn" data-bg="white">纯净白</button>
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="ctrl-label">
+        <span>曝光微调 (AgX)</span>
+        <span id="exposure-val">1.18</span>
+      </div>
+      <input id="exposure-slider" type="range" min="0.70" max="1.80" step="0.02" value="1.18" />
+    </div>
+    <div class="ctrl-row">
+      <div class="ctrl-label"><span>视图开关</span></div>
+      <div class="toggle-group">
+        <button class="mini-btn" id="btn-wireframe">线框查看</button>
+        <button class="mini-btn active" id="btn-postfx">光学暗角/颗粒</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cam-bar" class="hud-panel"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+    const loadingEl = document.getElementById('loading');
+    const loadingTitle = document.getElementById('loading-title');
+    const loadingDetail = document.getElementById('loading-detail');
+    const loadingSpinner = document.getElementById('loading-spinner');
+    const infoMeta = document.getElementById('info-meta');
+    const infoWarn = document.getElementById('info-warn');
+    const projectTitle = document.getElementById('project-title');
+    const camBar = document.getElementById('cam-bar');
+    const exposureSlider = document.getElementById('exposure-slider');
+    const exposureVal = document.getElementById('exposure-val');
+    const btnWireframe = document.getElementById('btn-wireframe');
+    const btnPostFx = document.getElementById('btn-postfx');
+    const grainEl = document.getElementById('postfx-grain');
+
+    function showFatal(title, detail) {
+      loadingEl.classList.remove('hidden');
+      loadingSpinner.style.display = 'none';
+      loadingTitle.textContent = title;
+      loadingDetail.textContent = detail;
+    }
+
+    // 生成极小离屏噪点贴图供 CSS 层平铺（零额外 WebGL RenderTarget 开销）
+    function initGrainPattern() {
+      const c = document.createElement('canvas');
+      c.width = 96;
+      c.height = 96;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(96, 96);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = 110 + Math.floor(Math.random() * 55);
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+        d[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      grainEl.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
+    }
+
+    async function loadManifest() {
+      try {
+        const resp = await fetch('./delivery_manifest.json', { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return await resp.json();
+      } catch (err) {
+        if (window.location.protocol === 'file:') {
+          throw new Error('检测到通过 file:// 直接双击打开，浏览器已拦截本地模块与模型。请关闭此页面，改为双击目录中的 start_viewer.bat 启动本地展台服务。');
+        }
+        throw new Error(`无法读取 delivery_manifest.json：${err.message}`);
+      }
+    }
+
+    async function loadEnvironment(renderer, scene, manifest) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+
+      const applyRoomFallback = () => {
+        const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environment = envTex;
+        scene.environmentIntensity = 0.85;
+        pmrem.dispose();
+        return 'RoomEnvironment';
+      };
+
+      const hdriUrl = manifest.hdri_url;
+      const hdrSpec = manifest.vendor?.hdr_loader?.specifier || 'three/addons/loaders/HDRLoader.js';
+      const hdrExport = manifest.vendor?.hdr_loader?.export_name || 'HDRLoader';
+
+      if (!hdriUrl) {
+        return applyRoomFallback();
+      }
+
+      try {
+        const mod = await import(hdrSpec);
+        const LoaderCtor = mod[hdrExport] || mod.HDRLoader || mod.RGBELoader;
+        if (!LoaderCtor) throw new Error(`未导出 ${hdrExport}`);
+        const loader = new LoaderCtor();
+        const hdrTex = await loader.loadAsync(hdriUrl);
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        const envRT = pmrem.fromEquirectangular(hdrTex);
+        scene.environment = envRT.texture;
+        scene.environmentIntensity = 0.95;
+        hdrTex.dispose();
+        pmrem.dispose();
+        return hdriUrl.replace('./', '');
+      } catch (err) {
+        console.warn('[viewer] HDRI 加载失败，已回退至内置 RoomEnvironment:', err);
+        return applyRoomFallback();
+      }
+    }
+
+    async function boot() {
+      initGrainPattern();
+      const manifest = await loadManifest();
+
+      projectTitle.textContent = `${manifest.project_id} · 3D 展台`;
+      document.title = `${manifest.project_id} · 离线 WebGL2 展台`;
+
+      const wrap = document.getElementById('canvas-wrap');
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+      // 核显 60fps 性能红线：像素比锁死 <= 1.5
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.AgXToneMapping;
+      const defaultExposure = Number(manifest.viewer?.default_exposure ?? 1.18);
+      renderer.toneMappingExposure = defaultExposure;
+      exposureSlider.value = defaultExposure.toFixed(2);
+      exposureVal.textContent = defaultExposure.toFixed(2);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      wrap.appendChild(renderer.domElement);
+
+      const gl = renderer.getContext();
+      const maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+
+      const scene = new THREE.Scene();
+      const BG_THEMES = {
+        dark: { color: 0x242730, cls: 'theme-dark' },
+        light: { color: 0xd8dce2, cls: 'theme-light' },
+        white: { color: 0xf6f7f9, cls: 'theme-white' },
+      };
+      scene.background = new THREE.Color(BG_THEMES.light.color);
+
+      const fov = Number(manifest.viewer?.fov ?? 36);
+      const camera = new THREE.PerspectiveCamera(fov, window.innerWidth / window.innerHeight, 0.01, 20);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.minDistance = 0.08;
+      controls.maxDistance = 2.5;
+      controls.maxPolarAngle = Math.PI * 0.495;
+
+      const presets = Array.isArray(manifest.cameras) && manifest.cameras.length > 0
+        ? manifest.cameras
+        : [{ id: 'cam_front', label: '正面', position: [0, 0.125, 0.52], target: [0, 0.12, 0] }];
+
+      function applyCameraPreset(preset, instant = false) {
+        camBar.querySelectorAll('button[data-cam]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.cam === preset.id);
+        });
+        const toPos = new THREE.Vector3(...preset.position);
+        const toTarget = new THREE.Vector3(...preset.target);
+        if (instant) {
+          camera.position.copy(toPos);
+          controls.target.copy(toTarget);
+          controls.update();
+          animState = null;
+          return;
+        }
+        animState = {
+          start: performance.now(),
+          duration: 450,
+          fromPos: camera.position.clone(),
+          toPos,
+          fromTarget: controls.target.clone(),
+          toTarget,
+        };
+      }
+
+      let animState = null;
+      const defaultPreset = presets.find((p) => p.id === 'cam_overview_45') || presets[0];
+      applyCameraPreset(defaultPreset, true);
+
+      // 柔和前侧主平行光（投射细腻阴影） + 低强度冷白轮廓补光
+      const keyLight = new THREE.DirectionalLight(0xfff8f2, 1.35);
+      keyLight.position.set(0.38, 0.72, 0.58);
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 0.05;
+      keyLight.shadow.camera.far = 2.5;
+      keyLight.shadow.camera.left = -0.22;
+      keyLight.shadow.camera.right = 0.22;
+      keyLight.shadow.camera.top = 0.28;
+      keyLight.shadow.camera.bottom = -0.22;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.004;
+      keyLight.shadow.radius = 3.5;
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0xdcebff, 0.65);
+      rimLight.position.set(-0.45, 0.48, -0.58);
+      scene.add(rimLight);
+
+      // 接地透明接影面（替代 Blender QC Shadow Catcher）
+      const shadowGeo = new THREE.PlaneGeometry(1.6, 1.6);
+      const shadowMat = new THREE.ShadowMaterial({ opacity: 0.28 });
+      const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
+      shadowPlane.rotation.x = -Math.PI / 2;
+      shadowPlane.position.y = 0.0002;
+      shadowPlane.receiveShadow = true;
+      scene.add(shadowPlane);
+
+      // 构建 5 机位 + 重置按钮
+      presets.forEach((p) => {
+        const btn = document.createElement('button');
+        btn.textContent = p.label || p.id;
+        btn.dataset.cam = p.id;
+        btn.addEventListener('click', () => applyCameraPreset(p, false));
+        camBar.appendChild(btn);
+      });
+      const resetBtn = document.createElement('button');
+      resetBtn.textContent = '重置视角';
+      resetBtn.addEventListener('click', () => applyCameraPreset(defaultPreset, false));
+      camBar.appendChild(resetBtn);
+      camBar.querySelector(`button[data-cam="${defaultPreset.id}"]`)?.classList.add('active');
+
+      // 背景切换
+      document.querySelectorAll('button[data-bg]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.bg;
+          const theme = BG_THEMES[key] || BG_THEMES.light;
+          scene.background = new THREE.Color(theme.color);
+          document.body.classList.remove('theme-dark', 'theme-light', 'theme-white');
+          document.body.classList.add(theme.cls);
+          document.querySelectorAll('button[data-bg]').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      // 曝光滑块
+      exposureSlider.addEventListener('input', () => {
+        const v = Number(exposureSlider.value);
+        renderer.toneMappingExposure = v;
+        exposureVal.textContent = v.toFixed(2);
+      });
+
+      // 光学后期开关
+      let postFxOn = true;
+      btnPostFx.addEventListener('click', () => {
+        postFxOn = !postFxOn;
+        document.body.classList.toggle('postfx-off', !postFxOn);
+        btnPostFx.classList.toggle('active', postFxOn);
+      });
+
+      // 并行加载 HDRI 与 GLB
+      const envName = await loadEnvironment(renderer, scene, manifest);
+
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath(manifest.vendor?.draco_decoder_path || './vendor/three/examples/jsm/libs/draco/gltf/');
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setDRACOLoader(dracoLoader);
+
+      loadingTitle.textContent = '正在解码模型与纹理...';
+      const gltf = await gltfLoader.loadAsync(manifest.model_url || './prop_final.glb');
+      const modelRoot = gltf.scene;
+      const materials = new Set();
+      let meshCount = 0;
+
+      modelRoot.traverse((node) => {
+        if (node.isMesh) {
+          meshCount += 1;
+          node.castShadow = true;
+          node.receiveShadow = true;
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          mats.forEach((m) => { if (m) materials.add(m); });
+        }
+      });
+      scene.add(modelRoot);
+      dracoLoader.dispose();
+
+      let wireOn = false;
+      btnWireframe.addEventListener('click', () => {
+        wireOn = !wireOn;
+        materials.forEach((m) => {
+          if ('wireframe' in m) {
+            m.wireframe = wireOn;
+            m.needsUpdate = true;
+          }
+        });
+        btnWireframe.classList.toggle('active', wireOn);
+      });
+
+      const tris = manifest.stats?.triangles ?? 0;
+      const glbMb = Number(manifest.stats?.glb_mb ?? 0).toFixed(2);
+      const vramMb = Number(manifest.textures?.estimated_vram_with_mipmaps_mb ?? 0).toFixed(0);
+      const maxDim = manifest.textures?.max_dimension ?? 0;
+      infoMeta.innerHTML =
+        `左键旋转 · 滚轮缩放 · 右键平移<br />` +
+        `${tris.toLocaleString()} 面 · ${glbMb} MB · ${envName}<br />` +
+        `贴图估算显存约 ${vramMb} MB (最高 ${maxDim}px / 硬件上限 ${maxTexSize}px)`;
+
+      if (maxDim >= 8192 && maxTexSize < 8192) {
+        infoWarn.style.display = 'block';
+        infoWarn.textContent = `提示：当前显卡最大贴图上限为 ${maxTexSize}px，8K 贴图已自动受限，如卡顿可考虑后续降采样至 4K/2K。`;
+      } else if (vramMb >= 512) {
+        infoWarn.style.display = 'block';
+        infoWarn.textContent = `核显提示：8K 贴图解码占用较高（约 ${vramMb} MB），若老核显略卡顿可后续评估降采样至 4K。`;
+      }
+
+      loadingEl.classList.add('hidden');
+
+      window.addEventListener('resize', () => {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      });
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        if (animState) {
+          const t = Math.min(1, (now - animState.start) / animState.duration);
+          const e = 1 - Math.pow(1 - t, 3);
+          camera.position.lerpVectors(animState.fromPos, animState.toPos, e);
+          controls.target.lerpVectors(animState.fromTarget, animState.toTarget, e);
+          if (t >= 1) animState = null;
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      requestAnimationFrame(animate);
+    }
+
+    boot().catch((err) => {
+      console.error('[viewer] 启动失败:', err);
+      showFatal('离线 3D 展台启动失败', err.message || String(err));
+    });
+  </script>
+</body>
+</html>

@@ -178,3 +178,36 @@ finally:
     if AUTO_DISCONNECT:
         runtime.unassign()
 ```
+
+## 7. 步骤 3/3 新增模块清单（核显 60fps 离线展台与零依赖启动器）
+
+- `web/viewer_prop_template.html`：统一 WebGL2 单品展台模板（零外网 CDN、零 Spark 2.0/3DGS），标准 Import Map 映射 `./vendor/three/...`，`pixelRatio ≤ 1.5`、`AgX` 色调映射（默认曝光 `1.18` + 滑块）、`HDRLoader` 加载 `studio_small_09_2k.hdr`（失败自动回退 `RoomEnvironment`）、主柔光阴影 + 冷白轮廓补光、`ShadowMaterial({ opacity: 0.28 })` 落地接影、5 机位切换/重置、3 档背景、线框查看与零 RenderTarget 开销 CSS 光学暗角/颗粒层。
+- `colab/package_delivery.py`：强校验 `hard_qc.json` PASS 后，于临时目录 `npm install three@0.188.0` 递归追踪全部内部依赖与 `draco/` 缓存至 `00_shared/tools/web_vendor/`（附 `vendor_manifest.json`）；转换并收紧 5 个机位（全身 `×0.58`，面部近景聚焦身高 `76%`）；估算内嵌贴图解码显存写入 `delivery_manifest.json`；生成 `serve.ps1`（UTF-8 BOM，仅监听 `127.0.0.1`，全套 MIME 表）与 `start_viewer.bat`（四级探测，过滤 `Microsoft\WindowsApps` 假壳，终极回退 `serve.ps1`）；完成 `06_delivery/` 全量自校验。
+
+## 8. Colab V2 Step 3 直接粘贴执行单元
+
+```python
+import subprocess
+from pathlib import Path
+from google.colab import drive
+
+BRANCH = "main"
+PROJECT_ID = "prop_bunny_v2"
+DRIVE_ROOT = Path("/content/drive/MyDrive/blender_studio")
+REPO_URL = "https://github.com/rj-chenjia1/blender-cloud-studio.git"
+REPO_DIR = Path("/content/blender-cloud-studio")
+
+drive.mount("/content/drive", force_remount=False)
+if (REPO_DIR / ".git").is_dir():
+    subprocess.run(["git", "-C", str(REPO_DIR), "fetch", "origin", BRANCH], check=True)
+    subprocess.run(["git", "-C", str(REPO_DIR), "checkout", "-B", BRANCH, f"origin/{BRANCH}"], check=True)
+    subprocess.run(["git", "-C", str(REPO_DIR), "reset", "--hard", f"origin/{BRANCH}"], check=True)
+else:
+    subprocess.run(["git", "clone", "-b", BRANCH, REPO_URL, str(REPO_DIR)], check=True)
+
+subprocess.run([
+    "python3", str(REPO_DIR / "colab" / "package_delivery.py"),
+    "--project", PROJECT_ID,
+    "--drive-root", str(DRIVE_ROOT),
+], check=True)
+```
