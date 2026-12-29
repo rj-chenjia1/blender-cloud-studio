@@ -166,5 +166,29 @@ presets:
         fstop: 2.8
         location: [0.105, -0.425, 0.174]
         target: [-0.002, -0.002, 0.168]
-        focus: [0.0, -0.016, 0.181]
+        focus: [0.0, -0.015, 0.175]
         aperture_blades: 7
+
+    video:
+      output_name: showcase_v3.mp4
+      mode: cinematic_arc
+      res_x: 1080
+      res_y: 1350
+      fps: 24
+      frames_final: 120
+      samples_final: 64
+      draft_res_x: 360
+      draft_res_y: 450
+      frames_draft: 12
+      samples_draft: 12
+      lens_mm: 85.0
+      fstop: 2.2
+      arc_start_az_deg: -24.0
+      arc_end_az_deg: 36.0
+      arc_radius_m: 0.71
+      arc_z_start_m: 0.125
+      arc_z_end_m: 0.112
+      arc_dolly_scale_end: 0.92
+      target: [0.0, 0.01, 0.116]
+      focus: [0.0, -0.016, 0.181]
+      aperture_blades: 7

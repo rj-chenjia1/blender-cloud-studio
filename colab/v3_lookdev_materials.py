@@ -484,21 +484,25 @@ def _wrap_hue_pink_mask(nt: Any, h_sock: Any, high_min: float, low_max: float, f
     return _new_math(nt, "MAXIMUM", high_m, low_m, clamp=True)
 
 
-def _blend_scalar(nt: Any, base_val: Any, target_val: float, mask_sock: Any) -> Any:
-    mix = nt.nodes.new("ShaderNodeMapRange")
-    mix.clamp = True
-    mix.inputs["From Min"].default_value = 0.0
-    mix.inputs["From Max"].default_value = 1.0
-    if hasattr(base_val, "node"):
-        # 使用 ShaderNodeMix(FLOAT) 进行动态混值
-        nt.nodes.remove(mix)
+def _blend_scalar(nt: Any, base_val: Any, target_val: Any, mask_sock: Any) -> Any:
+    if hasattr(base_val, "node") or hasattr(target_val, "node"):
         m = nt.nodes.new("ShaderNodeMix")
         m.data_type = "FLOAT"
         m.clamp_factor = True
         nt.links.new(mask_sock, m.inputs[0])
-        nt.links.new(base_val, m.inputs[2])
-        m.inputs[3].default_value = float(target_val)
+        if hasattr(base_val, "node"):
+            nt.links.new(base_val, m.inputs[2])
+        else:
+            m.inputs[2].default_value = float(base_val)
+        if hasattr(target_val, "node"):
+            nt.links.new(target_val, m.inputs[3])
+        else:
+            m.inputs[3].default_value = float(target_val)
         return m.outputs[0]
+    mix = nt.nodes.new("ShaderNodeMapRange")
+    mix.clamp = True
+    mix.inputs["From Min"].default_value = 0.0
+    mix.inputs["From Max"].default_value = 1.0
     mix.inputs["To Min"].default_value = float(base_val)
     mix.inputs["To Max"].default_value = float(target_val)
     nt.links.new(mask_sock, mix.inputs["Value"])
@@ -521,6 +525,23 @@ def _blend_rgba_hsv(nt: Any, color_sock: Any, sat_scale: float, val_scale: float
     return mix.outputs[2]
 
 
+def _multiply_albedo_scalar(nt: Any, color_sock: Any, scalar_sock: Any, mask_sock: Any) -> Any:
+    comb = nt.nodes.new("ShaderNodeCombineColor")
+    comb.mode = "RGB"
+    nt.links.new(scalar_sock, comb.inputs["Red"])
+    nt.links.new(scalar_sock, comb.inputs["Green"])
+    nt.links.new(scalar_sock, comb.inputs["Blue"])
+
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.clamp_factor = True
+    nt.links.new(mask_sock, mix.inputs[0])
+    nt.links.new(color_sock, mix.inputs[6])
+    nt.links.new(comb.outputs["Color"], mix.inputs[7])
+    return mix.outputs[2]
+
+
 def _set_bsdf_subsurface_method(bsdf: Any, method_name: str) -> None:
     if hasattr(bsdf, "subsurface_method"):
         try:
@@ -529,11 +550,122 @@ def _set_bsdf_subsurface_method(bsdf: Any, method_name: str) -> None:
             pass
 
 
+def _build_fabric_knit_pattern(nt: Any, coord_sock: Any, fabric_cfg: Dict[str, Any]) -> Tuple[Any, Any, Any]:
+    """构建各向同性超细棉绒与微针织肌理（Noise + Voronoi，彻底杜绝粗灯芯绒竖条），返回 (height, roughness, pore_shade)。"""
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = float(fabric_cfg.get("micro_bump_noise_scale", 950.0))
+    noise.inputs["Detail"].default_value = 10.0
+    noise.inputs["Roughness"].default_value = 0.78
+    noise.inputs["Distortion"].default_value = 0.30
+    nt.links.new(coord_sock, noise.inputs["Vector"])
+
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.inputs["Scale"].default_value = float(fabric_cfg.get("micro_bump_voronoi_scale", 1900.0))
+    if "Randomness" in vor.inputs:
+        vor.inputs["Randomness"].default_value = 0.35
+    nt.links.new(coord_sock, vor.inputs["Vector"])
+
+    n_s = _new_math(nt, "MULTIPLY", noise.outputs["Fac"], 0.55, clamp=True)
+    v_s = _new_math(nt, "MULTIPLY", vor.outputs["Distance"], 0.45, clamp=True)
+    height_sock = _new_math(nt, "ADD", n_s, v_s, clamp=True)
+
+    r_mr = nt.nodes.new("ShaderNodeMapRange")
+    r_mr.clamp = True
+    r_mr.inputs["From Min"].default_value = 0.15
+    r_mr.inputs["From Max"].default_value = 0.85
+    r_mr.inputs["To Min"].default_value = float(fabric_cfg.get("roughness_min", 0.86))
+    r_mr.inputs["To Max"].default_value = float(fabric_cfg.get("roughness_max", 0.96))
+    nt.links.new(height_sock, r_mr.inputs["Value"])
+
+    pore_mix = float(fabric_cfg.get("albedo_pore_mix", 0.045))
+    p_mr = nt.nodes.new("ShaderNodeMapRange")
+    p_mr.clamp = True
+    p_mr.inputs["From Min"].default_value = 0.0
+    p_mr.inputs["From Max"].default_value = 1.0
+    p_mr.inputs["To Min"].default_value = max(0.5, 1.0 - pore_mix)
+    p_mr.inputs["To Max"].default_value = 1.0
+    nt.links.new(height_sock, p_mr.inputs["Value"])
+    return height_sock, r_mr.outputs["Result"], p_mr.outputs["Result"]
+
+
+def _build_hair_strand_pattern(nt: Any, coord_sock: Any, hair_cfg: Dict[str, Any]) -> Tuple[Any, Any, Any]:
+    """构建沿发流竖向拉伸的高频细密发丝纤维信号，返回 (height, roughness, strand_shade)。"""
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.name = "V3_HairStrandMapping"
+    z_stretch = float(hair_cfg.get("strand_z_stretch", 0.12))
+    mapping.inputs["Scale"].default_value = (1.0, 1.0, z_stretch)
+    nt.links.new(coord_sock, mapping.inputs["Vector"])
+
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.wave_type = "BANDS"
+    wave.bands_direction = "X"
+    wave.inputs["Scale"].default_value = float(hair_cfg.get("strand_wave_scale", 520.0))
+    wave.inputs["Distortion"].default_value = 4.5
+    wave.inputs["Detail"].default_value = 4.0
+    nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
+
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = float(hair_cfg.get("strand_noise_scale", 900.0))
+    noise.inputs["Detail"].default_value = 7.0
+    noise.inputs["Roughness"].default_value = 0.62
+    nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+    w_s = _new_math(nt, "MULTIPLY", wave.outputs["Fac"], 0.55, clamp=True)
+    n_s = _new_math(nt, "MULTIPLY", noise.outputs["Fac"], 0.45, clamp=True)
+    height_sock = _new_math(nt, "ADD", w_s, n_s, clamp=True)
+
+    r_mr = nt.nodes.new("ShaderNodeMapRange")
+    r_mr.clamp = True
+    r_mr.inputs["From Min"].default_value = 0.15
+    r_mr.inputs["From Max"].default_value = 0.85
+    r_mr.inputs["To Min"].default_value = float(hair_cfg.get("roughness_min", 0.34))
+    r_mr.inputs["To Max"].default_value = float(hair_cfg.get("roughness_max", 0.48))
+    nt.links.new(height_sock, r_mr.inputs["Value"])
+
+    strand_mix = float(hair_cfg.get("albedo_strand_mix", 0.09))
+    s_mr = nt.nodes.new("ShaderNodeMapRange")
+    s_mr.clamp = True
+    s_mr.inputs["From Min"].default_value = 0.0
+    s_mr.inputs["From Max"].default_value = 1.0
+    s_mr.inputs["To Min"].default_value = max(0.5, 1.0 - strand_mix)
+    s_mr.inputs["To Max"].default_value = 1.0
+    nt.links.new(height_sock, s_mr.inputs["Value"])
+    return height_sock, r_mr.outputs["Result"], s_mr.outputs["Result"]
+
+
+def _chain_bump_node(
+    nt: Any,
+    bsdf: Any,
+    node_name: str,
+    height_sock: Any,
+    base_strength: float,
+    distance: float,
+    mask_sock: Optional[Any],
+) -> None:
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.name = node_name
+    bump.inputs["Distance"].default_value = float(distance)
+    if mask_sock is not None:
+        strength_sock = _new_math(nt, "MULTIPLY", mask_sock, float(base_strength), clamp=True, label=f"{node_name}Str")
+        nt.links.new(strength_sock, bump.inputs["Strength"])
+    else:
+        bump.inputs["Strength"].default_value = float(base_strength)
+    nt.links.new(height_sock, bump.inputs["Height"])
+
+    nor_inp = bsdf.inputs["Normal"]
+    if nor_inp.is_linked:
+        orig_nor = nor_inp.links[0].from_socket
+        nt.links.remove(nor_inp.links[0])
+        nt.links.new(orig_nor, bump.inputs["Normal"])
+    nt.links.new(bump.outputs["Normal"], nor_inp)
+
+
 def _build_per_part_material(
     mat: Any,
     profile_name: str,
     mat_lib: Dict[str, Any],
     log_fn: Callable[[str], None],
+    coord_obj: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Path A：将独立物理材质配置绑定到带 UV 与贴图的拆件材质上。"""
     cfg = mat_lib["materials"][profile_name]
@@ -543,8 +675,15 @@ def _build_per_part_material(
     if bsdf is None or out is None:
         return {"material": mat.name, "profile": profile_name, "applied": False}
 
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.name = "V3_ObjectTexCoord"
+    if coord_obj is not None:
+        tc.object = coord_obj
+    coord_sock = tc.outputs["Object"]
+
     bc_inp = bsdf.inputs["Base Color"]
     orig_bc = bc_inp.links[0].from_socket if bc_inp.is_linked else None
+    col_out = orig_bc
     if orig_bc is not None:
         nt.links.remove(bc_inp.links[0])
         hsv = nt.nodes.new("ShaderNodeHueSaturation")
@@ -590,69 +729,58 @@ def _build_per_part_material(
         bsdf.inputs["Subsurface Radius"].default_value = (float(rad[0]), float(rad[1]), float(rad[2]))
     elif profile_name == "pink_hair":
         _set_bsdf_subsurface_method(bsdf, "RANDOM_WALK")
-        bsdf.inputs["Subsurface Weight"].default_value = float(cfg.get("subsurface_weight", 0.02))
-        bsdf.inputs["Subsurface Scale"].default_value = float(cfg.get("subsurface_scale", 0.0020))
+        bsdf.inputs["Subsurface Weight"].default_value = float(cfg.get("subsurface_weight", 0.07))
+        bsdf.inputs["Subsurface Scale"].default_value = float(cfg.get("subsurface_scale", REQUIRED_SKIN_SSS_SCALE_M))
+        bsdf.inputs["Anisotropic"].default_value = float(cfg.get("anisotropic", 0.62))
+        bsdf.inputs["Anisotropic Rotation"].default_value = float(cfg.get("anisotropic_rotation", 0.25))
+        bsdf.inputs["Sheen Weight"].default_value = float(cfg.get("sheen_weight", 0.34))
+        bsdf.inputs["Sheen Roughness"].default_value = float(cfg.get("sheen_roughness", 0.48))
+        st = cfg.get("sheen_tint", [1.0, 0.86, 0.90])
+        bsdf.inputs["Sheen Tint"].default_value = (float(st[0]), float(st[1]), float(st[2]), 1.0)
+        sh, sr, ss = _build_hair_strand_pattern(nt, coord_sock, cfg)
+        nt.links.new(sr, rough_inp)
+        if col_out is not None:
+            nt.links.new(_multiply_albedo_scalar(nt, col_out, ss, _new_math(nt, "ADD", 1.0, 0.0)), bc_inp)
+        _chain_bump_node(
+            nt,
+            bsdf,
+            "V3_HairStrandBump",
+            sh,
+            float(cfg.get("strand_bump_strength", 0.24)),
+            float(cfg.get("strand_bump_distance", 0.0010)),
+            mask_sock=None,
+        )
     elif profile_name == "fabric_matte":
-        bsdf.inputs["Sheen Weight"].default_value = float(cfg.get("sheen_weight", 0.18))
-        bsdf.inputs["Sheen Roughness"].default_value = float(cfg.get("sheen_roughness", 0.65))
-        _attach_fabric_micro_bump(nt, bsdf, cfg, mask_sock=None)
+        bsdf.inputs["Diffuse Roughness"].default_value = float(cfg.get("diffuse_roughness", 0.85))
+        bsdf.inputs["Sheen Weight"].default_value = float(cfg.get("sheen_weight", 0.68))
+        bsdf.inputs["Sheen Roughness"].default_value = float(cfg.get("sheen_roughness", 0.52))
+        st = cfg.get("sheen_tint", [0.98, 0.96, 0.95])
+        bsdf.inputs["Sheen Tint"].default_value = (float(st[0]), float(st[1]), float(st[2]), 1.0)
+        fh, fr, fp = _build_fabric_knit_pattern(nt, coord_sock, cfg)
+        nt.links.new(fr, rough_inp)
+        if col_out is not None:
+            nt.links.new(_multiply_albedo_scalar(nt, col_out, fp, _new_math(nt, "ADD", 1.0, 0.0)), bc_inp)
+        _chain_bump_node(
+            nt,
+            bsdf,
+            "V3_FabricMicroBump",
+            fh,
+            float(cfg.get("micro_bump_strength", 0.28)),
+            float(cfg.get("micro_bump_distance", 0.0012)),
+            mask_sock=None,
+        )
 
     log_fn(f"Path A 绑定 [{mat.name}] -> {profile_name}")
     return {"material": mat.name, "profile": profile_name, "applied": True}
-
-
-def _attach_fabric_micro_bump(nt: Any, bsdf: Any, fabric_cfg: Dict[str, Any], mask_sock: Optional[Any]) -> None:
-    """叠加程序化细微织物凹凸（Micro-Bump），保留原有 Normal Map。"""
-    geom = nt.nodes.new("ShaderNodeNewGeometry")
-    geom.label = "V3_FabricGeom"
-
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = float(fabric_cfg.get("micro_bump_noise_scale", 680.0))
-    noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.65
-    nt.links.new(geom.outputs["Position"], noise.inputs["Vector"])
-
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.wave_type = "BANDS"
-    wave.bands_direction = "DIAGONAL"
-    wave.inputs["Scale"].default_value = float(fabric_cfg.get("micro_bump_wave_scale", 440.0))
-    wave.inputs["Distortion"].default_value = 1.4
-    wave.inputs["Detail"].default_value = 2.0
-    nt.links.new(geom.outputs["Position"], wave.inputs["Vector"])
-
-    wave_scaled = _new_math(nt, "MULTIPLY", wave.outputs["Fac"], 0.45, clamp=True)
-    height_mix = nt.nodes.new("ShaderNodeMath")
-    height_mix.operation = "MULTIPLY_ADD"
-    height_mix.use_clamp = True
-    nt.links.new(noise.outputs["Fac"], height_mix.inputs[0])
-    height_mix.inputs[1].default_value = 0.55
-    nt.links.new(wave_scaled, height_mix.inputs[2])
-
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.name = "V3_FabricMicroBump"
-    bump.inputs["Distance"].default_value = float(fabric_cfg.get("micro_bump_distance", 0.0004))
-    base_strength = float(fabric_cfg.get("micro_bump_strength", 0.075))
-    if mask_sock is not None:
-        strength_sock = _new_math(nt, "MULTIPLY", mask_sock, base_strength, clamp=True, label="V3_FabricBumpStr")
-        nt.links.new(strength_sock, bump.inputs["Strength"])
-    else:
-        bump.inputs["Strength"].default_value = base_strength
-    nt.links.new(height_mix.outputs[0], bump.inputs["Height"])
-
-    nor_inp = bsdf.inputs["Normal"]
-    if nor_inp.is_linked:
-        orig_nor = nor_inp.links[0].from_socket
-        nt.links.remove(nor_inp.links[0])
-        nt.links.new(orig_nor, bump.inputs["Normal"])
-    nt.links.new(bump.outputs["Normal"], nor_inp)
 
 
 def _build_single_mesh_hybrid_shader(
     mat: Any,
     mat_lib: Dict[str, Any],
     log_fn: Callable[[str], None],
+    coord_obj: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Path B：单网格材质基于线性 HSV + 亮度 + 3D 坐标构建 6 区物理分材质着色器网络。"""
+    """Path B：单网格材质基于 Object 空间 3D 坐标 + 线性 HSV/亮度构建 6 区去塑料感物理着色器网络。"""
     mats_cfg = mat_lib["materials"]
     amber_cfg = mats_cfg["amber_resin"]
     skin_cfg = mats_cfg["skin_sss"]
@@ -673,18 +801,21 @@ def _build_single_mesh_hybrid_shader(
     orig_bc = bc_inp.links[0].from_socket
     nt.links.remove(bc_inp.links[0])
 
-    # 线性 RGB -> HSV（Cycles Image Texture sRGB 输出已为线性空间，与 task-365 实测完全一致）
+    # 线性 RGB -> HSV（Cycles Image Texture sRGB 输出已为线性空间）
     sep_hsv = nt.nodes.new("ShaderNodeSeparateColor")
     sep_hsv.name = "V3_LinearHSV"
     sep_hsv.mode = "HSV"
     nt.links.new(orig_bc, sep_hsv.inputs["Color"])
     h_sock, s_sock, v_sock = sep_hsv.outputs["Red"], sep_hsv.outputs["Green"], sep_hsv.outputs["Blue"]
 
-    # 世界/物体归一化坐标 (X, Y, Z)（手办底面中心在 (0,0,0)，高 0.23m，正面朝 -Y）
-    geom = nt.nodes.new("ShaderNodeNewGeometry")
-    geom.name = "V3_WorldPos"
+    # Object 空间坐标（静态时等于归一化世界米制，360° 转台旋转时随网格刚体跟随，严防遮罩/纹路滑动）
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.name = "V3_ObjectTexCoord"
+    if coord_obj is not None:
+        tc.object = coord_obj
+    coord_sock = tc.outputs["Object"]
     sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(geom.outputs["Position"], sep_xyz.inputs["Vector"])
+    nt.links.new(coord_sock, sep_xyz.inputs["Vector"])
     x_sock, y_sock, z_sock = sep_xyz.outputs["X"], sep_xyz.outputs["Y"], sep_xyz.outputs["Z"]
     abs_x = _new_math(nt, "ABSOLUTE", x_sock, clamp=False)
 
@@ -817,14 +948,28 @@ def _build_single_mesh_hybrid_shader(
         label="V3_MaskSkin",
     )
 
-    # 5) 粉色双马尾（粉红色相 + 高于腰胸或靠后，剔除琥珀/眼睛/底座）
+    # 5) 粉色头发遮罩（后脑双马尾 Y>=0.004 或右侧前扫发束 X>=0.032&Y>=-0.016 或额前刘海；
+    #    严格排除举高的粉色卫衣袖子与粉色帽檐，使其全部归入纯棉卫衣布料区！）
     hm = hair_cfg["mask"]
-    hair_pos = _new_math(
+    back_twintails = _smooth_ge(nt, y_sock, float(hm.get("back_y_min_m", 0.004)), 0.003)
+    right_sweep = _new_math(
         nt,
-        "MAXIMUM",
-        _smooth_ge(nt, y_sock, float(hm["back_y_min_m"]), 0.004),
-        _smooth_ge(nt, z_sock, float(hm["upper_z_min_m"]), 0.005),
+        "MULTIPLY",
+        _smooth_ge(nt, x_sock, float(hm.get("right_sweep_x_min_m", 0.032)), 0.0025),
+        _smooth_ge(nt, y_sock, float(hm.get("right_sweep_y_min_m", -0.016)), 0.003),
     )
+    front_bangs = _new_math(
+        nt,
+        "MULTIPLY",
+        _smooth_le(nt, abs_x, float(hm.get("bangs_abs_x_max_m", 0.016)), 0.0018),
+        _new_math(
+            nt,
+            "MULTIPLY",
+            _smooth_band(nt, z_sock, float(hm.get("bangs_z_min_m", 0.174)), float(hm.get("bangs_z_max_m", 0.197)), 0.002),
+            _smooth_le(nt, y_sock, float(hm.get("bangs_y_max_m", 0.006)), 0.003),
+        ),
+    )
+    hair_pos = _new_math(nt, "MAXIMUM", back_twintails, _new_math(nt, "MAXIMUM", right_sweep, front_bangs))
     hair_col = _new_math(
         nt,
         "MULTIPLY",
@@ -849,7 +994,7 @@ def _build_single_mesh_hybrid_shader(
         label="V3_MaskPinkHair",
     )
 
-    # 6) 布料残余区（卫衣/袜子/包/鞋/帽）：clamp(1 - max(其它遮罩))
+    # 6) 布料残余区（整件卫衣/粉袖/袜子/包/鞋/帽）：clamp(1 - max(其它遮罩))
     non_fabric = _new_math(
         nt,
         "MAXIMUM",
@@ -858,59 +1003,95 @@ def _build_single_mesh_hybrid_shader(
     )
     fabric_mask = _new_math(nt, "SUBTRACT", 1.0, non_fabric, clamp=True, label="V3_MaskFabric")
 
-    # 按顺序混合 Base Color（避免白色卫衣/大腿/圆底座在高光下死白过曝）
+    # 构建 Object 空间多尺度棉绒交叉针织与发丝纤维程序化信号
+    fab_h, fab_r, fab_pore = _build_fabric_knit_pattern(nt, coord_sock, fab_cfg)
+    hair_h, hair_r, hair_shade = _build_hair_strand_pattern(nt, coord_sock, hair_cfg)
+
+    # Base Color 混合 + 布料针织孔隙与发丝纤维明暗微雕（肉眼破除塑料光滑感）
     col_sock = orig_bc
     col_sock = _blend_rgba_hsv(nt, col_sock, float(fab_cfg.get("albedo_saturation_scale", 1.0)), float(fab_cfg.get("albedo_value_scale", 0.88)), fabric_mask)
-    col_sock = _blend_rgba_hsv(nt, col_sock, float(hair_cfg.get("albedo_saturation_scale", 1.04)), float(hair_cfg.get("albedo_value_scale", 0.96)), hair_mask)
+    col_sock = _multiply_albedo_scalar(nt, col_sock, fab_pore, fabric_mask)
+    col_sock = _blend_rgba_hsv(nt, col_sock, float(hair_cfg.get("albedo_saturation_scale", 1.05)), float(hair_cfg.get("albedo_value_scale", 0.95)), hair_mask)
+    col_sock = _multiply_albedo_scalar(nt, col_sock, hair_shade, hair_mask)
     col_sock = _blend_rgba_hsv(nt, col_sock, float(skin_cfg.get("albedo_saturation_scale", 1.02)), float(skin_cfg.get("albedo_value_scale", 0.94)), skin_mask)
     col_sock = _blend_rgba_hsv(nt, col_sock, float(eye_cfg.get("albedo_saturation_scale", 1.08)), float(eye_cfg.get("albedo_value_scale", 0.95)), eye_mask)
     col_sock = _blend_rgba_hsv(nt, col_sock, float(base_cfg.get("albedo_saturation_scale", 0.85)), float(base_cfg.get("albedo_value_scale", 0.84)), base_mask)
     nt.links.new(col_sock, bc_inp)
 
-    # Roughness（以布料 0.83 为底，逐层覆盖出清晰光泽对比）
+    # Roughness（动态针织粗糙度 0.84..0.96 叠加发丝粗糙度 0.34..0.48）
     rough_inp = bsdf.inputs["Roughness"]
     if rough_inp.is_linked:
         nt.links.remove(rough_inp.links[0])
-    rough_sock: Any = float(fab_cfg.get("roughness", 0.83))
-    rough_sock = _blend_scalar(nt, rough_sock, float(hair_cfg.get("roughness", 0.40)), hair_mask)
+    rough_sock: Any = fab_r
+    rough_sock = _blend_scalar(nt, rough_sock, hair_r, hair_mask)
     rough_sock = _blend_scalar(nt, rough_sock, float(skin_cfg.get("roughness", 0.46)), skin_mask)
     rough_sock = _blend_scalar(nt, rough_sock, float(base_cfg.get("roughness", 0.22)), base_mask)
     rough_sock = _blend_scalar(nt, rough_sock, float(eye_cfg.get("roughness", 0.08)), eye_mask)
     nt.links.new(rough_sock, rough_inp)
 
-    # Coat Weight / Coat Roughness（布料 0 -> 皮肤 0.12 -> 双马尾 0.22 -> 底座 0.55 -> 眼睛 0.90）
+    # Oren-Nayar 漫反射粗糙度（仅布料区开启 0.85，呈现粉感棉绒漫反射）
+    if "Diffuse Roughness" in bsdf.inputs:
+        diff_r = _new_math(nt, "MULTIPLY", fabric_mask, float(fab_cfg.get("diffuse_roughness", 0.85)), clamp=True)
+        nt.links.new(diff_r, bsdf.inputs["Diffuse Roughness"])
+
+    # 各向异性丝滑发丝高光（仅头发区开启 0.62）
+    if "Anisotropic" in bsdf.inputs:
+        aniso_w = _new_math(nt, "MULTIPLY", hair_mask, float(hair_cfg.get("anisotropic", 0.62)), clamp=True)
+        nt.links.new(aniso_w, bsdf.inputs["Anisotropic"])
+        bsdf.inputs["Anisotropic Rotation"].default_value = float(hair_cfg.get("anisotropic_rotation", 0.25))
+
+    # Coat Weight / Coat Roughness（布料 0 + 头发 0 彻底去塑料清漆 -> 皮肤 0.12 -> 底座 0.55 -> 眼睛 0.90）
     coat_w: Any = float(fab_cfg.get("coat_weight", 0.0))
-    coat_w = _blend_scalar(nt, coat_w, float(hair_cfg.get("coat_weight", 0.22)), hair_mask)
+    coat_w = _blend_scalar(nt, coat_w, float(hair_cfg.get("coat_weight", 0.0)), hair_mask)
     coat_w = _blend_scalar(nt, coat_w, float(skin_cfg.get("coat_weight", 0.12)), skin_mask)
     coat_w = _blend_scalar(nt, coat_w, float(base_cfg.get("coat_weight", 0.55)), base_mask)
     coat_w = _blend_scalar(nt, coat_w, float(eye_cfg.get("coat_weight", 0.90)), eye_mask)
     nt.links.new(coat_w, bsdf.inputs["Coat Weight"])
 
     coat_r: Any = float(fab_cfg.get("coat_roughness", 0.50))
-    coat_r = _blend_scalar(nt, coat_r, float(hair_cfg.get("coat_roughness", 0.28)), hair_mask)
+    coat_r = _blend_scalar(nt, coat_r, float(hair_cfg.get("coat_roughness", 0.35)), hair_mask)
     coat_r = _blend_scalar(nt, coat_r, float(skin_cfg.get("coat_roughness", 0.32)), skin_mask)
     coat_r = _blend_scalar(nt, coat_r, float(base_cfg.get("coat_roughness", 0.12)), base_mask)
     coat_r = _blend_scalar(nt, coat_r, float(eye_cfg.get("coat_roughness", 0.05)), eye_mask)
     nt.links.new(coat_r, bsdf.inputs["Coat Roughness"])
     bsdf.inputs["Coat IOR"].default_value = 1.50
 
-    # Specular IOR Level（拉开哑光布料 vs 亚克力底座/眼神光）
-    spec_l: Any = float(fab_cfg.get("specular_ior_level", 0.34))
-    spec_l = _blend_scalar(nt, spec_l, float(hair_cfg.get("specular_ior_level", 0.52)), hair_mask)
+    # Specular IOR Level（大幅压低布料镜面反射至 0.14，杜绝塑料油光）
+    spec_l: Any = float(fab_cfg.get("specular_ior_level", 0.14))
+    spec_l = _blend_scalar(nt, spec_l, float(hair_cfg.get("specular_ior_level", 0.36)), hair_mask)
     spec_l = _blend_scalar(nt, spec_l, float(skin_cfg.get("specular_ior_level", 0.48)), skin_mask)
     spec_l = _blend_scalar(nt, spec_l, float(base_cfg.get("specular_ior_level", 0.55)), base_mask)
     spec_l = _blend_scalar(nt, spec_l, float(eye_cfg.get("specular_ior_level", 0.62)), eye_mask)
     nt.links.new(spec_l, bsdf.inputs["Specular IOR Level"])
 
-    # 布料 Sheen（微绒感）
-    sheen_w = _new_math(nt, "MULTIPLY", fabric_mask, float(fab_cfg.get("sheen_weight", 0.18)), clamp=True)
+    # 布料棉绒 Sheen (0.68) + 头发丝绸边缘 Sheen (0.34) 及染色混合
+    sheen_fab = _new_math(nt, "MULTIPLY", fabric_mask, float(fab_cfg.get("sheen_weight", 0.68)), clamp=True)
+    sheen_hair = _new_math(nt, "MULTIPLY", hair_mask, float(hair_cfg.get("sheen_weight", 0.34)), clamp=True)
+    sheen_w = _new_math(nt, "ADD", sheen_fab, sheen_hair, clamp=True)
     nt.links.new(sheen_w, bsdf.inputs["Sheen Weight"])
-    bsdf.inputs["Sheen Roughness"].default_value = float(fab_cfg.get("sheen_roughness", 0.65))
+    sheen_r = _blend_scalar(
+        nt,
+        float(fab_cfg.get("sheen_roughness", 0.52)),
+        float(hair_cfg.get("sheen_roughness", 0.48)),
+        hair_mask,
+    )
+    nt.links.new(sheen_r, bsdf.inputs["Sheen Roughness"])
+    if "Sheen Tint" in bsdf.inputs:
+        ftint = fab_cfg.get("sheen_tint", [0.98, 0.96, 0.95])
+        htint = hair_cfg.get("sheen_tint", [1.0, 0.86, 0.90])
+        st_mix = nt.nodes.new("ShaderNodeMix")
+        st_mix.data_type = "RGBA"
+        st_mix.blend_type = "MIX"
+        st_mix.clamp_factor = True
+        nt.links.new(hair_mask, st_mix.inputs[0])
+        st_mix.inputs[6].default_value = (float(ftint[0]), float(ftint[1]), float(ftint[2]), 1.0)
+        st_mix.inputs[7].default_value = (float(htint[0]), float(htint[1]), float(htint[2]), 1.0)
+        nt.links.new(st_mix.outputs[2], bsdf.inputs["Sheen Tint"])
 
-    # 次表面散射（严控 Subsurface Scale = 0.0025m 匹配 23cm 手办尺度，绝不红蜡像化）
+    # 次表面散射（严控 Subsurface Scale = 0.0025m 匹配 23cm 手办尺度，头发略提至 0.07 模拟发梢透光）
     _set_bsdf_subsurface_method(bsdf, str(skin_cfg.get("subsurface_method", "RANDOM_WALK")))
     sss_w: Any = 0.0
-    sss_w = _blend_scalar(nt, sss_w, float(hair_cfg.get("subsurface_weight", 0.02)), hair_mask)
+    sss_w = _blend_scalar(nt, sss_w, float(hair_cfg.get("subsurface_weight", 0.07)), hair_mask)
     sss_w = _blend_scalar(nt, sss_w, float(skin_cfg.get("subsurface_weight", 0.14)), skin_mask)
     nt.links.new(sss_w, bsdf.inputs["Subsurface Weight"])
     sss_scale = float(skin_cfg.get("subsurface_scale", REQUIRED_SKIN_SSS_SCALE_M))
@@ -918,8 +1099,25 @@ def _build_single_mesh_hybrid_shader(
     rad = skin_cfg.get("subsurface_radius", [1.0, 0.42, 0.30])
     bsdf.inputs["Subsurface Radius"].default_value = (float(rad[0]), float(rad[1]), float(rad[2]))
 
-    # 布料区程序化微织物凹凸（保留 GLB 原有 Normal Map）
-    _attach_fabric_micro_bump(nt, bsdf, fab_cfg, mask_sock=fabric_mask)
+    # 串联凹凸链：原 GLB NormalMap -> 布料交叉针织 Bump -> 发丝竖向纤维 Bump -> Principled Normal
+    _chain_bump_node(
+        nt,
+        bsdf,
+        "V3_FabricMicroBump",
+        fab_h,
+        float(fab_cfg.get("micro_bump_strength", 0.28)),
+        float(fab_cfg.get("micro_bump_distance", 0.0012)),
+        mask_sock=fabric_mask,
+    )
+    _chain_bump_node(
+        nt,
+        bsdf,
+        "V3_HairStrandBump",
+        hair_h,
+        float(hair_cfg.get("strand_bump_strength", 0.24)),
+        float(hair_cfg.get("strand_bump_distance", 0.0010)),
+        mask_sock=hair_mask,
+    )
 
     # 独立物理半透明琥珀树脂 BSDF，通过 MixShader 按 amber_mask 混合到表面输出
     amber_bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
@@ -956,6 +1154,7 @@ def _build_single_mesh_hybrid_shader(
     summary = {
         "material": mat.name,
         "path": "single_mesh_hsv_height_masks",
+        "coord_space": "object",
         "zones": ["amber_resin", "skin_sss", "eye_gloss", "fabric_matte", "pink_hair", "acrylic_base"],
         "skin_subsurface_method": str(skin_cfg.get("subsurface_method", "RANDOM_WALK")),
         "skin_subsurface_weight": float(skin_cfg.get("subsurface_weight", 0.14)),
@@ -965,19 +1164,23 @@ def _build_single_mesh_hybrid_shader(
         "amber_roughness": float(amber_cfg.get("roughness", 0.10)),
         "eye_coat_weight": float(eye_cfg.get("coat_weight", 0.90)),
         "eye_coat_roughness": float(eye_cfg.get("coat_roughness", 0.05)),
-        "fabric_roughness": float(fab_cfg.get("roughness", 0.83)),
-        "fabric_micro_bump_strength": float(fab_cfg.get("micro_bump_strength", 0.075)),
-        "pink_hair_roughness": float(hair_cfg.get("roughness", 0.40)),
+        "fabric_diffuse_roughness": float(fab_cfg.get("diffuse_roughness", 0.85)),
+        "fabric_roughness": float(fab_cfg.get("roughness", 0.90)),
+        "fabric_specular_ior_level": float(fab_cfg.get("specular_ior_level", 0.14)),
+        "fabric_sheen_weight": float(fab_cfg.get("sheen_weight", 0.68)),
+        "fabric_micro_bump_strength": float(fab_cfg.get("micro_bump_strength", 0.28)),
+        "pink_hair_coat_weight": float(hair_cfg.get("coat_weight", 0.0)),
+        "pink_hair_anisotropic": float(hair_cfg.get("anisotropic", 0.62)),
+        "pink_hair_roughness": float(hair_cfg.get("roughness", 0.41)),
+        "pink_hair_strand_bump_strength": float(hair_cfg.get("strand_bump_strength", 0.24)),
         "acrylic_base_roughness": float(base_cfg.get("roughness", 0.22)),
         "acrylic_base_coat_weight": float(base_cfg.get("coat_weight", 0.55)),
     }
     log_fn(
-        f"Path B 已构建 6 区物理材质精修网络 [{mat.name}]: "
-        f"skin SSS={summary['skin_subsurface_weight']}@{sss_scale}m ({summary['skin_subsurface_method']}), "
-        f"amber T={summary['amber_transmission_weight']}/IOR={summary['amber_ior']}/R={summary['amber_roughness']}, "
-        f"eye Coat={summary['eye_coat_weight']}/{summary['eye_coat_roughness']}, "
-        f"fabric R={summary['fabric_roughness']}+MicroBump, hair R={summary['pink_hair_roughness']}, "
-        f"base R={summary['acrylic_base_roughness']}/Coat={summary['acrylic_base_coat_weight']}"
+        f"Path B 已构建去塑料感 6 区物理材质网络 [{mat.name}] (Object空间): "
+        f"fabric OrenNayar={summary['fabric_diffuse_roughness']}/R={summary['fabric_roughness']}/Spec={summary['fabric_specular_ior_level']}/Sheen={summary['fabric_sheen_weight']}/Bump={summary['fabric_micro_bump_strength']}, "
+        f"hair Coat={summary['pink_hair_coat_weight']}/Aniso={summary['pink_hair_anisotropic']}/StrandBump={summary['pink_hair_strand_bump_strength']}/SSS={hair_cfg.get('subsurface_weight', 0.07)}@{sss_scale}m, "
+        f"skin SSS={summary['skin_subsurface_weight']}@{sss_scale}m, amber T={summary['amber_transmission_weight']}"
     )
     return summary
 
@@ -987,14 +1190,15 @@ def apply_hybrid_lookdev(
     mat_lib: Dict[str, Any],
     log_fn: Callable[[str], None] = _noop_log,
 ) -> Dict[str, Any]:
-    """根据网格数量与命名匹配情况自动选择 Path A（按拆件）或 Path B（单网格 HSV+高度遮罩）。"""
+    """根据网格数量与命名匹配情况自动选择 Path A（按拆件）或 Path B（单网格 Object-空间 HSV+高度遮罩）。"""
     matched_pairs: List[Tuple[Any, str]] = []
     for obj in mesh_objs:
         profile = _match_part_profile(obj.name, mat_lib)
         if profile is not None:
             matched_pairs.append((obj, profile))
 
-    # 仅在确实为多拆件且至少 2 件命中关键词时走 Path A；否则统一走 Path B 保证 6 区材质分层完整
+    coord_obj = mesh_objs[0] if len(mesh_objs) == 1 else (mesh_objs[0].parent if mesh_objs and mesh_objs[0].parent is not None else None)
+
     if len(mesh_objs) > 1 and len(matched_pairs) >= 2:
         records: List[Dict[str, Any]] = []
         handled_mats = set()
@@ -1004,8 +1208,7 @@ def apply_hybrid_lookdev(
                 if mat is None or mat.name in handled_mats:
                     continue
                 handled_mats.add(mat.name)
-                records.append(_build_per_part_material(mat, profile, mat_lib, log_fn))
-        # 对未命中的其余拆件材质执行 Path B 兜底
+                records.append(_build_per_part_material(mat, profile, mat_lib, log_fn, coord_obj=obj))
         for obj in mesh_objs:
             for slot in obj.material_slots:
                 mat = slot.material
@@ -1015,7 +1218,7 @@ def apply_hybrid_lookdev(
                 nt = _ensure_node_tree(mat)
                 bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
                 if bsdf is not None and bsdf.inputs["Base Color"].is_linked:
-                    records.append(_build_single_mesh_hybrid_shader(mat, mat_lib, log_fn))
+                    records.append(_build_single_mesh_hybrid_shader(mat, mat_lib, log_fn, coord_obj=obj))
         return {"mode": "per_part_mesh_binding", "materials": records}
 
     records = []
@@ -1026,7 +1229,7 @@ def apply_hybrid_lookdev(
             if mat is None or mat.name in seen:
                 continue
             seen.add(mat.name)
-            records.append(_build_single_mesh_hybrid_shader(mat, mat_lib, log_fn))
+            records.append(_build_single_mesh_hybrid_shader(mat, mat_lib, log_fn, coord_obj=coord_obj or obj))
     if not records:
         raise RuntimeError("未找到可精修的材质节点树。")
     return {"mode": "single_mesh_hsv_height_masks", "materials": records}

@@ -24,14 +24,15 @@
 | 「发环再透亮些」 / 「琥珀色再深一点」 | `colab/v3_material_library.yaml` | `materials.amber_resin.transmission_weight`（↑）、`roughness`（↓ 如 `0.10 -> 0.06`）、`albedo_value_scale`（↓ 更深沉）或 `albedo_saturation_scale`（↑ 更浓郁） |
 | 「皮肤压暗一点」 / 「皮肤太蜡像了」 | `colab/v3_material_library.yaml` | `materials.skin_sss.albedo_value_scale`（↓ 如 `0.94 -> 0.88`）、`subsurface_weight`（↓）；**严禁将 `subsurface_scale` 调回 0.05，必须保持 `0.0025` 左右匹配 23cm 尺度** |
 | 「眼神光再水润一点」 | `colab/v3_material_library.yaml` | `materials.eye_gloss.coat_weight`（↑ 如 `0.95`）、`coat_roughness`（↓ 如 `0.03`） |
-| 「卫衣再哑光一点」 / 「织物颗粒强一点」 | `colab/v3_material_library.yaml` | `materials.fabric_matte.roughness`（↑ `0.85–0.90`）、`micro_bump_strength`（↑ 如 `0.075 -> 0.11`） |
+| 「卫衣更哑光」 / 「织物颗粒强一点」 | `colab/v3_material_library.yaml` | `materials.fabric_matte.diffuse_roughness`（↑）、`roughness`（↑ `0.86–0.96`）、`specular_ior_level`（↓ `0.10–0.16`）、`sheen_weight`（↑ `0.65–0.80`）、`micro_bump_strength`（↑ 如 `0.28 -> 0.35`） |
+| 「头发去塑料感」 / 「发丝更明显」 | `colab/v3_material_library.yaml` | `materials.pink_hair.coat_weight: 0.0`、`anisotropic`（↑ `0.62–0.78`）、`strand_bump_strength`（↑ 如 `0.24 -> 0.32`）、`albedo_strand_mix`（↑） |
 | 「整体太亮 / 高光爆了」 | `colab/v3_scene_presets.yaml` | `render.exposure`（↓ 如 `-0.15 -> -0.35`）或 `lighting.sun.energy`（↓） |
 | 「背景虚化更强」 | `colab/v3_scene_presets.yaml` | `cameras.hero.fstop` / `cameras.macro.fstop`（↓ 如 `2.0 -> 1.6`） |
 | 「道具太抢镜 / 往后挪一点」 | `colab/v3_scene_presets.yaml` | 调整 `props.potted_plant.location` / `props.book_set.location` / `props.glass_tumbler.location` 的 X/Y 坐标 |
 
 ---
 
-## 三、双模交付标准流程
+## 三、双模交付与三种预览方式
 
 1. **云端容器快速排雷（CPU Draft）**：
    ```bash
@@ -40,14 +41,18 @@
      --project prop_bunny_v2 \
      --drive-root /content/drive/MyDrive/blender_studio \
      --preset sunlit_walnut_desk \
-     --allow-cpu --draft
+     --allow-cpu --draft --video --save-blend
    ```
-   - 产物：`05_renders_qc/v3_draft_preview.jpg`（2 合 1 拼图）与 `05_renders_qc/v3_render_meta.json`。
+   - 产物：`05_renders_qc/v3_draft_preview.jpg`（2 合 1 拼图）、`v3_draft_video.mp4`、`v3_scene_<预设名>.blend` 与 `v3_render_meta.json`。
    - 硬门禁：双机位纯白过曝（`>250`）像素占比均 `< 2.0%`。
 
-2. **Colab GPU 一键出大片（OPTIX/CUDA）**：
-   - 打开 `colab/V3_Realistic_Render.ipynb`，选择 GPU 运行时（T4/L4/A100），确认 `PROJECT_ID`、`PRESET_NAME`、`SAMPLES`（默认 `192`）后点击唯一运行按钮一键跑完（或顶部 **▷ 全部运行**）。
-   - 产物：`05_renders_qc/hero_scene_v3.png`（`1440×1800`, `85mm`, `f/2.0`）与 `05_renders_qc/macro_lookdev_v3.png`（`1440×1440`, `105mm`, `f/2.8`）。
+2. **Colab GPU 一键出大片 + 展示视频 + `.blend`（OPTIX/CUDA）**：
+   - 打开 `colab/V3_Realistic_Render.ipynb`，选择 GPU 运行时（T4/L4/A100），选好 `RENDER_MODE`（`stills` / `video` / `stills+video`）、`VIDEO_MODE`（`cinematic_arc` / `turntable_360`）、`SAVE_BLEND` 后点击唯一运行按钮一键跑完（或顶部 **▷ 全部运行**）。
+   - 产物：`05_renders_qc/hero_scene_v3.png`（`1440×1800`）、`macro_lookdev_v3.png`（`1440×1440`）、`showcase_v3.mp4`（`1080×1350`, H.264 MP4）、`v3_scene_<预设名>.blend`（打包全部贴图）。
+
+3. **本地可交互 3D 预览（像 Blender 一样自由拖转）**：
+   - **完整电影级质感**：从 `05_renders_qc/` 下载 `v3_scene_<预设名>.blend`，用免费 Blender 5.3 打开，右上角切至 `Rendered` 视图即可鼠标 360° 实时旋转与调光。
+   - **零安装极速预览**：从 `06_delivery/` 下载整包，双击 `start_viewer.bat` 即可浏览器核显 60fps 旋转查看（光栅化实时画质）。
 
 ---
 
@@ -55,5 +60,5 @@
 
 - **资产隔离**：严禁修改 `01_raw/`、`02_preprocessed/`、`03_generated/*`、`04_blender/prop_final.glb`、`06_delivery/` 及历史项目（`bunny_figure/`、`my_bedroom/`）。
 - **命名铁律**：项目 ID、预设名与新增文件名一律全小写英文、数字、下划线（`a-z0-9_`），严禁中文、空格、括号。
-- **渲染约束**：Blender Python 脚本严禁 `import PIL`；强制 `CYCLES`（禁用 EEVEE）；`max_bounces >= 8` 且 `transmission_bounces >= 8`；`skin_sss.subsurface_scale` 严控 `0.0025m` 级别。
+- **渲染约束**：Blender Python 脚本严禁 `import PIL`；强制 `CYCLES`（禁用 EEVEE）；`max_bounces >= 8` 且 `transmission_bounces >= 8`；`skin_sss.subsurface_scale` 严控 `0.0025m` 级别；视频使用 Blender 内置 FFMPEG H.264 编码。
 - **熔断机制**：同一错误连续失败 2 次必须立刻停机回报人工。

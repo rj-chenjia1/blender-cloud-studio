@@ -20,7 +20,9 @@ description: V3 路线 A（Blender 5.3 Cycles 离线物理精修 + 实景导演�
    - 「发环再透亮些」→ `v3_material_library.yaml`: `materials.amber_resin.transmission_weight` / `roughness` / `albedo_value_scale`
    - 「皮肤压暗一点」→ `v3_material_library.yaml`: `materials.skin_sss.albedo_value_scale`（严控 `subsurface_scale: 0.0025`）
    - 「眼神光更亮」→ `v3_material_library.yaml`: `materials.eye_gloss.coat_weight` / `coat_roughness`
-   - 「卫衣更哑光」→ `v3_material_library.yaml`: `materials.fabric_matte.roughness` / `micro_bump_strength`
+   - 「卫衣更哑光」→ `v3_material_library.yaml`: `materials.fabric_matte.diffuse_roughness` / `roughness` / `specular_ior_level` / `sheen_weight` / `micro_bump_strength`
+   - 「头发去塑料感」→ `v3_material_library.yaml`: `materials.pink_hair.coat_weight: 0.0` / `anisotropic` / `strand_bump_strength` / `albedo_strand_mix`
+   - 「出展示视频 / 导 `.blend`」→ `v3_scene_builder.py` 加 `--video`（`--video-mode cinematic_arc|turntable_360`）与 `--save-blend`（或 `V3_Realistic_Render.ipynb` 表单开关）
 
 4. **硬红线**
    - 严禁修改 `04_blender/prop_final.glb`、`06_delivery/`、`01_raw/`、`02_preprocessed/`、`03_generated/*` 及旧项目。

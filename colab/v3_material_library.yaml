@@ -1,6 +1,6 @@
-schema_version: '3.0'
+schema_version: '3.1'
 library_id: v3_figurine_lookdev
-description: V3 hybrid physical lookdev library for 0.23m painted PVC figurines (Path A per-part binding and Path B single-mesh linear-HSV + 3D spatial mask mixing).
+description: V3 hybrid physical lookdev library for 0.23m painted PVC figurines (upgraded anti-plastic cotton fleece cloth and anisotropic stranded hair).
 
 defaults:
   target_height_m: 0.23
@@ -53,11 +53,11 @@ materials:
     albedo_value_scale: 0.94
     legs_band:
       z_min_m: 0.038
-      z_max_m: 0.113
+      z_max_m: 0.131
       h_min: 0.025
       h_max: 0.105
-      s_min: 0.24
-      s_max: 0.52
+      s_min: 0.22
+      s_max: 0.54
       v_min: 0.45
     face_band:
       z_min_m: 0.164
@@ -100,44 +100,63 @@ materials:
       iris_h_low_max: 0.03
 
   fabric_matte:
-    display_name: Matte Hoodie and Fabric with Micro-Weave Bump
+    display_name: Cotton Fleece Hoodie and Matte Fabric with Isotropic Micro-Weave
     keywords: [hoodie, cloth, fabric, shirt, sweater, sock, socks, bag, shoe, shoes, cap, hat]
-    roughness: 0.83
-    roughness_min: 0.78
-    roughness_max: 0.88
-    sheen_weight: 0.18
-    sheen_roughness: 0.65
+    diffuse_roughness: 0.88
+    roughness: 0.91
+    roughness_min: 0.86
+    roughness_max: 0.96
+    sheen_weight: 0.72
+    sheen_roughness: 0.50
+    sheen_tint: [0.98, 0.96, 0.95]
     coat_weight: 0.0
     coat_roughness: 0.50
-    specular_ior_level: 0.34
-    micro_bump_noise_scale: 680.0
-    micro_bump_wave_scale: 440.0
-    micro_bump_strength: 0.075
-    micro_bump_distance: 0.0004
+    specular_ior_level: 0.12
+    micro_bump_noise_scale: 950.0
+    micro_bump_voronoi_scale: 1900.0
+    micro_bump_strength: 0.16
+    micro_bump_distance: 0.00045
+    albedo_pore_mix: 0.045
     albedo_saturation_scale: 1.0
     albedo_value_scale: 0.88
 
   pink_hair:
-    display_name: Satin Semi-Matte Pink Twin-Tails
+    display_name: Anisotropic Silky Stranded Pink Twin-Tails
     keywords: [hair, twintail, ponytail, bangs, pink_hair]
-    roughness: 0.40
-    roughness_min: 0.36
-    roughness_max: 0.46
-    coat_weight: 0.22
-    coat_roughness: 0.28
+    roughness: 0.41
+    roughness_min: 0.34
+    roughness_max: 0.48
+    coat_weight: 0.0
+    coat_roughness: 0.35
     coat_ior: 1.50
-    subsurface_weight: 0.02
-    subsurface_scale: 0.0020
-    specular_ior_level: 0.52
-    albedo_saturation_scale: 1.04
-    albedo_value_scale: 0.96
+    anisotropic: 0.65
+    anisotropic_rotation: 0.25
+    sheen_weight: 0.36
+    sheen_roughness: 0.48
+    sheen_tint: [1.0, 0.86, 0.90]
+    subsurface_weight: 0.07
+    subsurface_scale: 0.0025
+    specular_ior_level: 0.36
+    strand_z_stretch: 0.12
+    strand_noise_scale: 900.0
+    strand_wave_scale: 520.0
+    strand_bump_strength: 0.18
+    strand_bump_distance: 0.0005
+    albedo_strand_mix: 0.09
+    albedo_saturation_scale: 1.05
+    albedo_value_scale: 0.95
     mask:
       h_high_min: 0.91
       h_low_max: 0.025
       s_min: 0.24
       v_min: 0.35
       back_y_min_m: 0.004
-      upper_z_min_m: 0.180
+      right_sweep_x_min_m: 0.032
+      right_sweep_y_min_m: -0.016
+      bangs_abs_x_max_m: 0.016
+      bangs_z_min_m: 0.174
+      bangs_z_max_m: 0.197
+      bangs_y_max_m: 0.006
 
   acrylic_base:
     display_name: Satin Acrylic Display Pedestal

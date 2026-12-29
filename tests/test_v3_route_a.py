@@ -62,16 +62,26 @@ class TestV3ConfigsAndStaticGuards(unittest.TestCase):
         self.assertAlmostEqual(skin["coat_weight"], 0.12)
         self.assertAlmostEqual(skin["coat_roughness"], 0.32)
 
+        self.assertGreaterEqual(skin["legs_band"]["z_max_m"], 0.128)
+
         eye = mats["eye_gloss"]
         self.assertAlmostEqual(eye["coat_weight"], 0.90)
         self.assertAlmostEqual(eye["coat_roughness"], 0.05)
 
         fab = mats["fabric_matte"]
-        self.assertTrue(0.78 <= fab["roughness"] <= 0.88)
-        self.assertGreater(fab["micro_bump_strength"], 0.0)
+        self.assertGreaterEqual(fab["diffuse_roughness"], 0.7)
+        self.assertTrue(0.84 <= fab["roughness"] <= 0.96)
+        self.assertLessEqual(fab["specular_ior_level"], 0.20)
+        self.assertGreaterEqual(fab["sheen_weight"], 0.5)
+        self.assertGreaterEqual(fab["micro_bump_strength"], 0.12)
 
         hair = mats["pink_hair"]
+        self.assertEqual(hair["coat_weight"], 0.0)
+        self.assertGreaterEqual(hair["anisotropic"], 0.5)
+        self.assertGreaterEqual(hair["strand_bump_strength"], 0.12)
         self.assertTrue(0.36 <= hair["roughness"] <= 0.46)
+        self.assertIn("bangs_abs_x_max_m", hair["mask"])
+        self.assertIn("right_sweep_x_min_m", hair["mask"])
 
         base = mats["acrylic_base"]
         self.assertAlmostEqual(base["roughness"], 0.22)
@@ -106,6 +116,12 @@ class TestV3ConfigsAndStaticGuards(unittest.TestCase):
         self.assertAlmostEqual(macro["lens_mm"], 105.0)
         self.assertAlmostEqual(macro["fstop"], 2.8)
 
+        vid = preset["video"]
+        self.assertEqual(vid["output_name"], "showcase_v3.mp4")
+        self.assertIn(vid["mode"], ("cinematic_arc", "turntable_360"))
+        self.assertGreater(vid["frames_final"], 24)
+        self.assertGreaterEqual(vid["fps"], 24)
+
     def test_zero_pil_in_blender_scripts(self) -> None:
         for script in (LOOKDEV_PY, SCENE_PY):
             tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
@@ -128,6 +144,9 @@ class TestV3ConfigsAndStaticGuards(unittest.TestCase):
         self.assertIn("v3_scene_builder.py", all_code)
         self.assertIn("os.sync()", all_code)
         self.assertIn("setup_blender_53", all_code)
+        self.assertIn("RENDER_MODE", all_code)
+        self.assertIn("SAVE_BLEND", all_code)
+        self.assertIn("--save-blend", all_code)
         self.assertNotIn("--allow-cpu", all_code)
 
     def test_playbooks_present_and_complete(self) -> None:
@@ -214,8 +233,13 @@ mat_b = meshes_b[0].material_slots[0].material
 node_names = {{n.name for n in mat_b.node_tree.nodes}}
 assert "V3_AmberResinBSDF" in node_names
 assert "V3_FabricMicroBump" in node_names
+assert "V3_HairStrandBump" in node_names
+assert "V3_ObjectTexCoord" in node_names
 bsdfs = [n for n in mat_b.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
 assert any(abs(n.inputs["Subsurface Scale"].default_value - 0.0025) < 1e-6 for n in bsdfs)
+main_bsdf = next(n for n in bsdfs if n.name != "V3_AmberResinBSDF")
+assert main_bsdf.inputs["Diffuse Roughness"].is_linked
+assert main_bsdf.inputs["Anisotropic"].is_linked
 amber_node = mat_b.node_tree.nodes["V3_AmberResinBSDF"]
 assert abs(amber_node.inputs["Transmission Weight"].default_value - 0.85) < 1e-5
 

@@ -1288,6 +1288,178 @@ def _scale_resolution(res_x: int, res_y: int, max_dim: int) -> Tuple[int, int]:
     return nx, ny
 
 
+def _save_packed_blend(scene: Any, active_cam: Any, out_path: Path, log_path: Path) -> Dict[str, Any]:
+    """打包全部贴图/HDR/PBR 为自包含压缩 .blend，供用户在本地 Blender 5.3 中实时旋转预览与二次精调。"""
+    import bpy
+
+    if active_cam is not None:
+        scene.camera = active_cam
+    scene.frame_set(1)
+    # 设为默认 JPEG/PNG 静帧格式，方便用户在 Blender 里直接 F12 预览
+    scene.render.image_settings.file_format = "PNG"
+    bpy.ops.file.pack_all()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(out_path), compress=True)
+    size_bytes = int(out_path.stat().st_size)
+    size_mb = round(size_bytes / (1024.0 * 1024.0), 3)
+    _log_line(log_path, f"已导出自包含压缩场景工程: {out_path.name} ({size_mb:.2f} MB)")
+    return {"output_name": out_path.name, "output_path": f"05_renders_qc/{out_path.name}", "size_bytes": size_bytes, "size_mb": size_mb}
+
+
+def _set_action_interpolation_linear(anim_obj: Any) -> None:
+    ad = getattr(anim_obj, "animation_data", None)
+    action = getattr(ad, "action", None) if ad is not None else None
+    if action is None:
+        return
+    try:
+        # 兼容 Blender 4.x/5.x legacy fcurves
+        if hasattr(action, "fcurves"):
+            for fc in action.fcurves:
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "LINEAR"
+            return
+        # 兼容 Blender 5.x slotted action layers/strips/channelbags
+        for layer in getattr(action, "layers", []):
+            for strip in getattr(layer, "strips", []):
+                for cbag in getattr(strip, "channelbags", []):
+                    for fc in getattr(cbag, "fcurves", []):
+                        for kp in fc.keyframe_points:
+                            kp.interpolation = "LINEAR"
+    except Exception:
+        pass
+
+
+def _render_showcase_video(
+    scene: Any,
+    fig_meshes: List[Any],
+    hero_cam: Optional[Any],
+    hero_cam_cfg: Dict[str, Any],
+    video_cfg: Dict[str, Any],
+    comp_cfg: Dict[str, Any],
+    out_path: Path,
+    mode: str,
+    frames: int,
+    samples: int,
+    res_x: int,
+    res_y: int,
+    log_path: Path,
+) -> Dict[str, Any]:
+    """使用 Blender 5.3 内置 FFMPEG (MPEG4 / H264) 渲染展示短视频（零外部 ffmpeg 依赖）。"""
+    import bpy
+    from mathutils import Vector
+
+    fps = int(video_cfg.get("fps", 24))
+    frames = max(2, int(frames))
+    scene.frame_start = 1
+    scene.frame_end = frames
+    scene.render.fps = fps
+    scene.render.fps_base = 1.0
+    scene.render.resolution_x = int(res_x)
+    scene.render.resolution_y = int(res_y)
+    scene.cycles.samples = int(samples)
+    _setup_blender53_compositor(scene, comp_cfg, int(res_x), int(res_y), log_path)
+
+    if mode == "turntable_360":
+        pivot = bpy.data.objects.new("V3_TurntablePivot", None)
+        pivot.location = Vector((0.0, 0.0, 0.0))
+        scene.collection.objects.link(pivot)
+        fig_set = set(fig_meshes)
+        roots = []
+        for obj in fig_meshes:
+            cur = obj
+            while cur.parent is not None and (cur.parent in fig_set or cur.parent.name.startswith("V3_FigurineNormRoot")):
+                cur = cur.parent
+            if cur not in roots and cur != pivot:
+                roots.append(cur)
+        for r in roots:
+            if r.parent is None:
+                r.parent = pivot
+        pivot.rotation_euler = (0.0, 0.0, 0.0)
+        pivot.keyframe_insert(data_path="rotation_euler", frame=1)
+        end_angle = 2.0 * math.pi * float(frames - 1) / float(frames)
+        pivot.rotation_euler = (0.0, 0.0, end_angle)
+        pivot.keyframe_insert(data_path="rotation_euler", frame=frames)
+        _set_action_interpolation_linear(pivot)
+        scene.camera = hero_cam if hero_cam is not None else _create_camera(scene, "V3_VideoHeroCam", hero_cam_cfg)
+    else:
+        target = Vector(tuple(float(v) for v in video_cfg.get("target", [0.0, 0.01, 0.116])))
+        focus = Vector(tuple(float(v) for v in video_cfg.get("focus", [0.0, -0.016, 0.181])))
+        cdata = bpy.data.cameras.new("V3_VideoArcCam")
+        cdata.lens = float(video_cfg.get("lens_mm", 85.0))
+        cdata.sensor_width = 36.0
+        cdata.sensor_fit = "AUTO"
+        cdata.clip_start = 0.01
+        cdata.clip_end = 25.0
+        focus_empty = bpy.data.objects.new("V3_VideoFocus", None)
+        focus_empty.location = focus
+        scene.collection.objects.link(focus_empty)
+        cdata.dof.use_dof = True
+        cdata.dof.focus_object = focus_empty
+        cdata.dof.aperture_fstop = float(video_cfg.get("fstop", 2.2))
+        cdata.dof.aperture_blades = int(video_cfg.get("aperture_blades", 7))
+        vcam = bpy.data.objects.new("V3_VideoArcCam", cdata)
+        scene.collection.objects.link(vcam)
+
+        az0 = float(video_cfg.get("arc_start_az_deg", -24.0))
+        az1 = float(video_cfg.get("arc_end_az_deg", 36.0))
+        r0 = float(video_cfg.get("arc_radius_m", 0.71))
+        z0 = float(video_cfg.get("arc_z_start_m", 0.125))
+        z1 = float(video_cfg.get("arc_z_end_m", 0.112))
+        dolly_end = float(video_cfg.get("arc_dolly_scale_end", 0.92))
+
+        for fr in range(1, frames + 1):
+            t_lin = float(fr - 1) / float(frames - 1)
+            # 平滑余弦缓入缓出
+            t = 0.5 - 0.5 * math.cos(math.pi * t_lin)
+            az = math.radians(az0 + (az1 - az0) * t)
+            rad = r0 * (1.0 + (dolly_end - 1.0) * t)
+            z = z0 + (z1 - z0) * t
+            pos = Vector((rad * math.sin(az), -rad * math.cos(az), z))
+            vcam.location = pos
+            vcam.rotation_euler = (target - pos).to_track_quat("-Z", "Y").to_euler()
+            vcam.keyframe_insert(data_path="location", frame=fr)
+            vcam.keyframe_insert(data_path="rotation_euler", frame=fr)
+        scene.camera = vcam
+
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = "VIDEO"
+    scene.render.image_settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "HIGH"
+    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.render.ffmpeg.audio_codec = "NONE"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    scene.render.filepath = str(out_path)
+    t_vid = time.monotonic()
+    bpy.ops.render.render(animation=True)
+    vid_sec = round(time.monotonic() - t_vid, 3)
+
+    if not out_path.is_file() or out_path.stat().st_size == 0:
+        raise RuntimeError(f"视频渲染输出为空: {out_path}")
+    size_bytes = int(out_path.stat().st_size)
+    size_mb = round(size_bytes / (1024.0 * 1024.0), 3)
+    _log_line(
+        log_path,
+        f"视频渲染完成 [{mode}]: {out_path.name} {res_x}x{res_y} {frames}f@{fps}fps "
+        f"{samples}spp ({size_mb:.2f} MB, {vid_sec}s)",
+    )
+    return {
+        "output_name": out_path.name,
+        "output_path": f"05_renders_qc/{out_path.name}",
+        "mode": mode,
+        "resolution": [int(res_x), int(res_y)],
+        "fps": fps,
+        "frames": frames,
+        "duration_sec": round(float(frames) / float(fps), 2),
+        "samples": int(samples),
+        "size_bytes": size_bytes,
+        "size_mb": size_mb,
+        "elapsed_sec": vid_sec,
+    }
+
+
 def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
     import bpy
 
@@ -1308,6 +1480,10 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
     proj_cfg = load_yaml_standalone(paths["project_yaml"]) if paths["project_yaml"].is_file() else {}
     target_height_m = float(proj_cfg.get("target_height_m", 0.23))
 
+    want_video = bool(args.video or args.video_only)
+    want_stills = not bool(args.video_only)
+    want_blend = bool(args.save_blend)
+
     scratchpad = LocalScratchpad(project_id=args.project, drive_root=root, work_root=args.work_root)
     local_log = scratchpad.local_path("logs/v3_scene_builder.log")
     local_qc_dir = scratchpad.local_path("05_renders_qc")
@@ -1319,7 +1495,8 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
         _log_line(
             local_log,
             f"开始 v3_scene_builder | blender={bpy.app.version_string} | project={args.project} "
-            f"| preset={args.preset} | draft={args.draft} | cams={args.cams}",
+            f"| preset={args.preset} | draft={args.draft} | stills={want_stills} | video={want_video} "
+            f"| save_blend={want_blend} | cams={args.cams}",
         )
 
         # 只读暂存输入资产（绝不写入 03_generated 或 04_blender）
@@ -1349,7 +1526,7 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
             log_fn=log_fn,
         )
 
-        # 2) 应用 V3 混合式物理材质精修（仅在离线 Cycles 内存生效）
+        # 2) 应用 V3 混合式物理材质精修（Object 空间防转台滑动）
         lookdev_report = apply_hybrid_lookdev(fig_meshes, mat_lib, log_fn=log_fn)
 
         # 3) 搭建实景书桌、微肌理墙面、物理百叶窗、扫描道具与限域空气微尘雾盒
@@ -1379,51 +1556,76 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
         render_records: Dict[str, Any] = {}
         draft_panels: List[Tuple[str, Any, Dict[str, Any]]] = []
         sync_list: List[str] = ["logs/v3_scene_builder.log", "05_renders_qc/v3_render_meta.json"]
+        created_cams: Dict[str, Any] = {}
 
+        # 预先建立全部所需静态机位，确保保存 .blend 时打开即为干净的 Hero 视角（无视频关键帧）
         for ck in cam_keys:
-            ccfg = cams_cfg[ck]
-            cam_obj = _create_camera(scene, f"V3_Cam_{ck}", ccfg)
-            scene.camera = cam_obj
+            created_cams[ck] = _create_camera(scene, f"V3_Cam_{ck}", cams_cfg[ck])
+        hero_cam = created_cams.get("hero")
+        if hero_cam is None and "hero" in cams_cfg and (want_blend or want_video):
+            hero_cam = _create_camera(scene, "V3_Cam_hero", cams_cfg["hero"])
+            created_cams["hero"] = hero_cam
 
-            full_rx, full_ry = int(ccfg["res_x"]), int(ccfg["res_y"])
-            rx, ry = _scale_resolution(full_rx, full_ry, draft_max_dim) if args.draft else (full_rx, full_ry)
-            scene.render.resolution_x = rx
-            scene.render.resolution_y = ry
-            _setup_blender53_compositor(scene, comp_cfg, rx, ry, local_log)
+        blend_record: Optional[Dict[str, Any]] = None
+        if want_blend:
+            blend_name = f"v3_scene_{args.preset}.blend"
+            blend_cam = hero_cam or next(iter(created_cams.values()), None)
+            if blend_cam is not None:
+                hc = cams_cfg.get("hero", cams_cfg[cam_keys[0]])
+                scene.render.resolution_x = int(hc["res_x"])
+                scene.render.resolution_y = int(hc["res_y"])
+                _setup_blender53_compositor(scene, comp_cfg, int(hc["res_x"]), int(hc["res_y"]), local_log)
+            blend_record = _save_packed_blend(scene, blend_cam, local_qc_dir / blend_name, local_log)
+            sync_list.append(blend_record["output_path"])
 
-            out_name = f"v3_draft_{ck}.png" if args.draft else str(ccfg["output_name"])
-            out_path = local_qc_dir / out_name
-            scene.render.filepath = str(out_path)
-            t_cam = time.monotonic()
-            bpy.ops.render.render(write_still=True)
-            cam_sec = round(time.monotonic() - t_cam, 3)
+        if want_stills:
+            for ck in cam_keys:
+                ccfg = cams_cfg[ck]
+                scene.camera = created_cams[ck]
 
-            if not out_path.is_file() or out_path.stat().st_size == 0:
-                raise RuntimeError(f"机位 {ck} 渲染输出为空: {out_path}")
+                full_rx, full_ry = int(ccfg["res_x"]), int(ccfg["res_y"])
+                rx, ry = _scale_resolution(full_rx, full_ry, draft_max_dim) if args.draft else (full_rx, full_ry)
+                scene.render.resolution_x = rx
+                scene.render.resolution_y = ry
+                scene.render.image_settings.file_format = "PNG"
+                scene.render.image_settings.color_mode = "RGB"
+                scene.render.image_settings.color_depth = "8"
+                scene.cycles.samples = samples
+                _setup_blender53_compositor(scene, comp_cfg, rx, ry, local_log)
 
-            rgb_u8 = _load_png_raw_rgb_u8(out_path)
-            metrics = compute_highlight_metrics(rgb_u8)
-            within_limit = metrics["pct_max_gt_250"] < max_white_pct
-            _log_line(
-                local_log,
-                f"机位 [{ck}] 完成: {out_name} {rx}x{ry} @ {samples}spp ({cam_sec}s) | "
-                f">250={metrics['pct_max_gt_250']}% (limit<{max_white_pct}%) | mean_luma={metrics['mean_luma']}",
-            )
-            render_records[ck] = {
-                "output_name": out_name,
-                "output_path": None if args.draft else f"05_renders_qc/{out_name}",
-                "resolution": [rx, ry],
-                "lens_mm": float(ccfg["lens_mm"]),
-                "fstop": float(ccfg["fstop"]),
-                "samples": samples,
-                "elapsed_sec": cam_sec,
-                "metrics": metrics,
-                "highlight_pass": within_limit,
-            }
-            if args.draft:
-                draft_panels.append((str(ccfg.get("label", ck.upper())), rgb_u8, metrics))
-            else:
-                sync_list.append(f"05_renders_qc/{out_name}")
+                out_name = f"v3_draft_{ck}.png" if args.draft else str(ccfg["output_name"])
+                out_path = local_qc_dir / out_name
+                scene.render.filepath = str(out_path)
+                t_cam = time.monotonic()
+                bpy.ops.render.render(write_still=True)
+                cam_sec = round(time.monotonic() - t_cam, 3)
+
+                if not out_path.is_file() or out_path.stat().st_size == 0:
+                    raise RuntimeError(f"机位 {ck} 渲染输出为空: {out_path}")
+
+                rgb_u8 = _load_png_raw_rgb_u8(out_path)
+                metrics = compute_highlight_metrics(rgb_u8)
+                within_limit = metrics["pct_max_gt_250"] < max_white_pct
+                _log_line(
+                    local_log,
+                    f"机位 [{ck}] 完成: {out_name} {rx}x{ry} @ {samples}spp ({cam_sec}s) | "
+                    f">250={metrics['pct_max_gt_250']}% (limit<{max_white_pct}%) | mean_luma={metrics['mean_luma']}",
+                )
+                render_records[ck] = {
+                    "output_name": out_name,
+                    "output_path": None if args.draft else f"05_renders_qc/{out_name}",
+                    "resolution": [rx, ry],
+                    "lens_mm": float(ccfg["lens_mm"]),
+                    "fstop": float(ccfg["fstop"]),
+                    "samples": samples,
+                    "elapsed_sec": cam_sec,
+                    "metrics": metrics,
+                    "highlight_pass": within_limit,
+                }
+                if args.draft:
+                    draft_panels.append((str(ccfg.get("label", ck.upper())), rgb_u8, metrics))
+                else:
+                    sync_list.append(f"05_renders_qc/{out_name}")
 
         draft_preview_rel: Optional[str] = None
         if args.draft and draft_panels:
@@ -1437,11 +1639,41 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
             _log_line(local_log, f"草图双机位拼图已保存: {draft_preview_rel} ({gw}x{gh}, {preview_path.stat().st_size}B)")
             sync_list.append(draft_preview_rel)
 
-        all_hl_pass = all(bool(rec["highlight_pass"]) for rec in render_records.values())
+        video_record: Optional[Dict[str, Any]] = None
+        if want_video:
+            vcfg = preset_cfg.get("video", {})
+            vmode = str(args.video_mode or vcfg.get("mode", "cinematic_arc"))
+            vframes = int(args.video_frames) if args.video_frames is not None else int(
+                vcfg.get("frames_draft", 12) if args.draft else vcfg.get("frames_final", 120)
+            )
+            vsamples = int(args.video_samples) if args.video_samples is not None else int(
+                vcfg.get("samples_draft", 12) if args.draft else vcfg.get("samples_final", 64)
+            )
+            vrx = int(vcfg.get("draft_res_x", 360) if args.draft else vcfg.get("res_x", 1080))
+            vry = int(vcfg.get("draft_res_y", 450) if args.draft else vcfg.get("res_y", 1350))
+            vname = "v3_draft_video.mp4" if args.draft else str(vcfg.get("output_name", "showcase_v3.mp4"))
+            video_record = _render_showcase_video(
+                scene=scene,
+                fig_meshes=fig_meshes,
+                hero_cam=hero_cam,
+                hero_cam_cfg=cams_cfg.get("hero", cams_cfg[cam_keys[0]]),
+                video_cfg=vcfg,
+                comp_cfg=comp_cfg,
+                out_path=local_qc_dir / vname,
+                mode=vmode,
+                frames=vframes,
+                samples=vsamples,
+                res_x=vrx,
+                res_y=vry,
+                log_path=local_log,
+            )
+            sync_list.append(video_record["output_path"])
+
+        all_hl_pass = all(bool(rec["highlight_pass"]) for rec in render_records.values()) if render_records else True
         elapsed_total = round(time.monotonic() - t0, 3)
 
         meta_payload: Dict[str, Any] = {
-            "schema_version": "3.0",
+            "schema_version": "3.1",
             "generated_at": now_iso(),
             "project_id": args.project,
             "preset": args.preset,
@@ -1456,6 +1688,8 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
             "atmosphere": volume_info,
             "lighting": light_info,
             "renders": render_records,
+            "video": video_record,
+            "blend_scene": blend_record,
             "highlight_threshold_250_max_pct": max_white_pct,
             "all_highlights_pass": all_hl_pass,
             "draft_preview_path": draft_preview_rel,
@@ -1474,13 +1708,17 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
         for ck, rec in render_records.items():
             if rec.get("output_path"):
                 outputs_summary[ck] = rec["output_path"]
+        if video_record:
+            outputs_summary["video"] = video_record["output_path"]
+        if blend_record:
+            outputs_summary["blend_scene"] = blend_record["output_path"]
 
         record_stage_success(
             state_path=paths["stage_state"],
             project_id=args.project,
             stage=STAGE_NAME,
             inputs_hash=hashlib.sha256(
-                f"{args.preset}:{args.draft}:{samples}:{','.join(cam_keys)}".encode("utf-8")
+                f"{args.preset}:{args.draft}:{samples}:{','.join(cam_keys)}:{want_video}:{want_blend}".encode("utf-8")
             ).hexdigest(),
             outputs=outputs_summary,
             meta={
@@ -1492,6 +1730,8 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
                 "samples": samples,
                 "all_highlights_pass": all_hl_pass,
                 "highlight_pcts": {k: v["metrics"]["pct_max_gt_250"] for k, v in render_records.items()},
+                "video_mode": video_record["mode"] if video_record else None,
+                "blend_mb": blend_record["size_mb"] if blend_record else None,
                 "elapsed_total_sec": elapsed_total,
             },
         )
@@ -1514,6 +1754,8 @@ def run_v3_scene(args: argparse.Namespace) -> Dict[str, Any]:
             "highlights_pct_gt_250": {k: v["metrics"]["pct_max_gt_250"] for k, v in render_records.items()},
             "all_highlights_pass": all_hl_pass,
             "draft_preview_path": draft_preview_rel,
+            "video": video_record,
+            "blend_scene": blend_record,
             "outputs": {k: v.get("output_path") for k, v in render_records.items() if v.get("output_path")},
             "elapsed_total_sec": elapsed_total,
             "log_path": "logs/v3_scene_builder.log",
@@ -1552,9 +1794,15 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--material-lib", default=str(DEFAULT_MATERIAL_LIB_PATH), help="V3 材质库 YAML 路径")
     parser.add_argument("--presets-file", default=str(DEFAULT_PRESETS_PATH), help="V3 实景预设 YAML 路径")
     parser.add_argument("--parts-glb", default="03_generated/bunny_parts_v1.glb", help="优先检测的拆分模型相对路径")
-    parser.add_argument("--samples", type=int, default=None, help="覆盖 Cycles 采样数")
+    parser.add_argument("--samples", type=int, default=None, help="覆盖 Cycles 静帧采样数")
     parser.add_argument("--cams", default="hero,macro", help="要渲染的机位列表（逗号分隔，如 hero,macro）")
     parser.add_argument("--draft", action="store_true", help="快速草图模式（640px, 24spp, 输出 2 合 1 拼图）")
+    parser.add_argument("--video", action="store_true", help="同时渲染展示视频（H.264 MP4）")
+    parser.add_argument("--video-only", action="store_true", help="仅渲染展示视频（跳过静态图）")
+    parser.add_argument("--video-mode", choices=["cinematic_arc", "turntable_360"], default=None, help="视频运镜模式")
+    parser.add_argument("--video-frames", type=int, default=None, help="覆盖视频总帧数")
+    parser.add_argument("--video-samples", type=int, default=None, help="覆盖视频单帧采样数")
+    parser.add_argument("--save-blend", action="store_true", help="导出自包含压缩 .blend 工程供本地 Blender 实时旋转预览")
     parser.add_argument("--allow-cpu", action="store_true", help="仅限容器排雷：无 GPU 时允许回退 CPU")
     parser.add_argument("--force", action="store_true", help="预留参数")
     return parser.parse_args(_parse_cli_after_double_dash() if argv is None else argv)
